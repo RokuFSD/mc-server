@@ -4,7 +4,7 @@ title: Network: default VCN, closed security list, reserved public IP
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-2]
-status: todo
+status: done
 risk: medium
 ---
 
