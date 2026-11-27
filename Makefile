@@ -21,6 +21,7 @@ check: ## Run the repository soundness gate
 
 plan: ## Show the OpenTofu execution plan
 	@if [ ! -d infra ]; then echo "infra/ module not present; cannot plan" >&2; exit 1; fi
+	@tofu -chdir=infra init -input=false
 	@tofu -chdir=infra plan
 
 apply: ## Apply OpenTofu infrastructure changes

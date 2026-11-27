@@ -1,5 +1,5 @@
 # OpenTofu / Terraform
-**/.terraform/*
+**/.terraform*
 *.tfstate
 *.tfstate.*
 .terraform.lock.hcl.bak
@@ -7,6 +7,7 @@
 crash.log
 override.tf
 override.tf.json
+*.tfvars
 *.auto.tfvars
 !*.tfvars.example
 

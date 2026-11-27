@@ -84,6 +84,13 @@ Makefile   plan | apply | deploy | ssh | destroy
 `infra/` owns the box. `server/` owns what runs on it; it is rendered into cloud-init on first boot
 and pushed with `scripts/deploy.sh` afterwards. Same files in both paths, so no drift.
 
+## Running the infrastructure module
+
+- `make plan` initialises the module with `tofu init` and shows the plan.
+- Authentication uses the operator's `~/.oci/config`; no API credentials are committed.
+- Secrets are supplied as environment variables such as `TF_VAR_tailscale_authkey`.
+- The default region is `sa-saopaulo-1`; use `sa-vinhedo-1` as the fallback if São Paulo is out of capacity.
+
 ## Non-goals
 
 - Backups and disaster recovery (accepted risk, revisit if the world starts to matter).

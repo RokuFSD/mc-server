@@ -1,0 +1,9 @@
+output "display_name" {
+  description = "Display name of the OCI instance."
+  value       = oci_core_instance.mc.display_name
+}
+
+output "id" {
+  description = "OCID of the OCI instance."
+  value       = oci_core_instance.mc.id
+}

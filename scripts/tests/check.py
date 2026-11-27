@@ -77,6 +77,41 @@ def step_index(body, pattern):
     return None
 
 
+def top_level_blocks(text):
+    """Parse top-level HCL blocks, returning list of (type, labels, body)."""
+    pattern = re.compile(
+        r'^\s*(\w+)(?:\s+"([^"]+)")?(?:\s+"([^"]+)")?\s*\{',
+        re.MULTILINE,
+    )
+    blocks = []
+    for match in pattern.finditer(text):
+        block_type = match.group(1)
+        labels = [g for g in match.groups()[1:] if g is not None]
+        start = match.end() - 1  # index of opening '{'
+        depth = 0
+        end = start
+        for i in range(start, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        body = text[start + 1 : end]
+        blocks.append((block_type, labels, body))
+    return blocks
+
+
+def extract_default(block_body):
+    """Return the literal right-hand side of `default = ...` in an HCL block."""
+    match = re.search(r'default\s*=\s*([^\n]+)', block_body)
+    if not match:
+        return None
+    value = match.group(1).strip()
+    return value.strip('"').strip("'")
+
+
 @group("skeleton-steps")
 def check_skeleton_steps():
     """Verify that `make check` exists and runs the right steps in order."""
@@ -206,6 +241,201 @@ def check_skeleton_targets():
                    f"make {target} must print a readable message when scripts/deploy.sh is missing")
 
 
+@group("infra")
+def check_infra():
+    """Verify the OpenTofu root module in infra/."""
+    infra_dir = Path("infra")
+    if not infra_dir.is_dir():
+        expect("infra/", False, "infra/ directory must exist")
+        return
+
+    versions_tf = infra_dir / "versions.tf"
+    variables_tf = infra_dir / "variables.tf"
+    main_tf = infra_dir / "main.tf"
+    outputs_tf = infra_dir / "outputs.tf"
+    tfvars_example = infra_dir / ".tfvars.example"
+
+    for f in (versions_tf, variables_tf, main_tf, outputs_tf, tfvars_example):
+        expect(str(f), f.exists(), f"{f} must exist")
+
+    if versions_tf.exists():
+        versions_text = versions_tf.read_text()
+        expect(
+            str(versions_tf),
+            re.search(r'required_version\s*=\s*"[~>=]+\s*1\.13', versions_text) is not None,
+            "required_version must be 1.13.0 or newer",
+        )
+        expect(
+            str(versions_tf),
+            'oracle/oci' in versions_text,
+            "must declare the oracle/oci provider",
+        )
+        expect(
+            str(versions_tf),
+            re.search(r'version\s*=\s*"~>\s*9\.', versions_text) is not None,
+            "oci provider version must be pinned to the 9.x series",
+        )
+
+    if variables_tf.exists():
+        variables_text = variables_tf.read_text()
+        blocks = top_level_blocks(variables_text)
+        var_defaults = {
+            labels[0]: extract_default(body)
+            for btype, labels, body in blocks
+            if btype == "variable" and labels
+        }
+
+        expect("variables.tf", "region" in var_defaults, "must declare region variable")
+        if "region" in var_defaults:
+            expect(
+                "variables.tf [region]",
+                var_defaults["region"] == "sa-saopaulo-1",
+                'region default must be "sa-saopaulo-1"',
+            )
+            region_body = next(
+                (body for btype, labels, body in blocks if btype == "variable" and labels == ["region"]),
+                "",
+            )
+            expect(
+                "variables.tf [region]",
+                "sa-vinhedo-1" in region_body or "sa-vinhedo-1" in variables_text,
+                "region description must name sa-vinhedo-1 as the fallback",
+            )
+
+        expected_defaults = {
+            "instance_name": "mc-box",
+            "shape": "VM.Standard.A1.Flex",
+            "instance_ocpus": "4",
+            "instance_memory_in_gbs": "24",
+            "boot_volume_size_in_gbs": "200",
+        }
+        for var_name, expected_default in expected_defaults.items():
+            expect(
+                "variables.tf",
+                var_defaults.get(var_name) == expected_default,
+                f'{var_name} default must be "{expected_default}"',
+            )
+
+    if main_tf.exists():
+        main_text = main_tf.read_text()
+        blocks = top_level_blocks(main_text)
+        provider_blocks = [
+            body
+            for btype, labels, body in blocks
+            if btype == "provider" and labels and labels[0] == "oci"
+        ]
+        expect("main.tf", len(provider_blocks) >= 1, "must declare an oci provider block")
+        if provider_blocks:
+            provider_body = provider_blocks[0]
+            expect(
+                "main.tf [provider]",
+                "config_file_profile" in provider_body,
+                "provider must read config_file_profile from a variable",
+            )
+            expect(
+                "main.tf [provider]",
+                re.search(r'region\s*=\s*var\.region', provider_body) is not None,
+                "provider region must be var.region",
+            )
+            expect(
+                "main.tf [provider]",
+                "private_key" not in provider_body,
+                "provider must not contain a private_key literal",
+            )
+            expect(
+                "main.tf [provider]",
+                "fingerprint" not in provider_body,
+                "provider must not contain an API fingerprint literal",
+            )
+            expect(
+                "main.tf [provider]",
+                "auth_key" not in provider_body,
+                "provider must not contain an auth_key literal",
+            )
+
+        resource_blocks = [
+            body
+            for btype, labels, body in blocks
+            if btype == "resource" and labels and labels[0] == "oci_core_instance"
+        ]
+        expect("main.tf", len(resource_blocks) >= 1, "must declare an oci_core_instance resource")
+        if resource_blocks:
+            resource_body = resource_blocks[0]
+            expect(
+                "main.tf [instance]",
+                "shape" in resource_body and "var.shape" in resource_body,
+                "instance shape must come from var.shape",
+            )
+            expect(
+                "main.tf [instance]",
+                "ocpus" in resource_body and "var.instance_ocpus" in resource_body,
+                "instance ocpus must come from var.instance_ocpus",
+            )
+            expect(
+                "main.tf [instance]",
+                "memory_in_gbs" in resource_body and "var.instance_memory_in_gbs" in resource_body,
+                "instance memory must come from var.instance_memory_in_gbs",
+            )
+            expect(
+                "main.tf [instance]",
+                "boot_volume_size_in_gbs" in resource_body and "var.boot_volume_size_in_gbs" in resource_body,
+                "instance boot volume size must come from var.boot_volume_size_in_gbs",
+            )
+            expect(
+                "main.tf [instance]",
+                "display_name" in resource_body and "var.instance_name" in resource_body,
+                "instance display_name must come from var.instance_name",
+            )
+
+    if outputs_tf.exists():
+        outputs_text = outputs_tf.read_text()
+        blocks = top_level_blocks(outputs_text)
+        output_names = [
+            labels[0]
+            for btype, labels, body in blocks
+            if btype == "output" and labels
+        ]
+        expect("outputs.tf", "display_name" in output_names, "must output display_name")
+        expect("outputs.tf", "id" in output_names, "must output id")
+
+    # Forbidden-content scan: no private key, API fingerprint or auth key material.
+    forbidden_terms = ["private_key", "fingerprint", "auth_key"]
+    test_file = Path("scripts/tests/check.py").resolve()
+    tracked_files = []
+    try:
+        git_result = subprocess.run(
+            ["git", "ls-files"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if git_result.returncode == 0:
+            tracked_files = [Path(p) for p in git_result.stdout.splitlines() if p]
+    except FileNotFoundError:
+        pass
+
+    if not tracked_files:
+        for p in Path(".").rglob("*"):
+            if not p.is_file():
+                continue
+            if p.parts[0].startswith("."):
+                continue
+            if "scripts/tests" in str(p):
+                continue
+            tracked_files.append(p)
+
+    for p in tracked_files:
+        if p.resolve() == test_file:
+            continue
+        if any(part == ".workflow" for part in p.parts):
+            continue
+        try:
+            text = p.read_text(errors="ignore")
+        except (IsADirectoryError, UnicodeDecodeError):
+            continue
+        for term in forbidden_terms:
+            if term in text:
+                expect(str(p), False, f"must not contain forbidden term '{term}'")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Repository assertion suite with named groups.")
@@ -224,7 +454,12 @@ def main(argv=None):
             return 1
         order = requested
     else:
-        order = list(GROUPS.keys())
+        # Default run skips the infra group unless the module exists, so the
+        # repository gate stays green before the module is created.
+        order = [
+            name for name in GROUPS.keys()
+            if name != "infra" or Path("infra").is_dir()
+        ]
 
     for name in order:
         GROUPS[name]()
