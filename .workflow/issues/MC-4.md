@@ -4,7 +4,7 @@ title: Instance: A1 Flex box, boot volume, cloud-init wiring
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-3]
-status: todo
+status: done
 risk: medium
 ---
 
