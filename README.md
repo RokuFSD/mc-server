@@ -63,7 +63,7 @@ Constraints that shaped every decision:
 | **cloud-init** | built into Ubuntu image | First-boot bootstrap | No config-management daemon to install, audit or maintain |
 | `make` | system | `plan` / `apply` / `deploy` / `ssh` | One-liners, no task runner dependency |
 | `oci` CLI | current | Manual inspection, capacity retry | Official |
-| `rsync` + ssh | system | Push config changes without rebuilding | Replaces Ansible for a single box |
+| `rsync` + ssh | system | `make deploy`: push config + units and restart | Replaces Ansible for a single box; needs passwordless sudo on the box |
 | python3 + PyYAML | system | Runs `make check` | Parses the cloud-init document instead of regex-matching it |
 
 `make check` needs PyYAML: `python3 -m pip install -r scripts/tests/requirements.txt`.
@@ -114,10 +114,18 @@ Inputs:
 
 - `DEPLOY_HOST` (required): tailnet address of the box.
 - `DEPLOY_USER` (optional): ssh user; defaults to the current user.
-- `REMOTE_DIR` (optional): remote server working directory; defaults to `/opt/minecraft/paper`.
-- `DRY_RUN=1`: print the exact rsync, ssh and restart commands without touching the remote host.
+- `SERVICE` (optional): unit to restart; defaults to `paper.service`.
+- `DRY_RUN=1`: print the exact ssh and rsync commands without touching the remote host.
 
-The deploy copies `server/` to the remote working directory with rsync, restarts the game service, and reports which files changed plus the resulting unit state. It never deletes the world or player data; rsync runs without `--delete`.
+`make ssh DEPLOY_HOST=...` opens a shell instead; the two paths never overlap.
+
+What a deploy does, in order: check the host answers, check it offers passwordless `sudo -n`,
+rsync the runtime files to the unit's own `WorkingDirectory` as `minecraft:minecraft`, rsync the
+unit files to `/etc/systemd/system` as `root:root`, `daemon-reload`, restart, then print the
+resulting unit state. There is no second copy of the box path to drift: it is read from
+`server/paper.service`. A failed restart still prints the changed files and the unit state before
+exiting nonzero. It never deletes the world or player data; rsync runs without `--delete` and
+excludes `cloud-init.yaml`, which only the first boot consumes.
 
 ## Non-goals
 

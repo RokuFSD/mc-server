@@ -1,34 +1,78 @@
 #!/usr/bin/env bash
+# Push server/ to the box over the tailnet and restart the service.
+# `scripts/deploy.sh ssh` only opens a shell; it never deploys.
+# Needs a reachable host and passwordless sudo for rsync + systemctl.
 set -euo pipefail
 
 DEPLOY_HOST="${DEPLOY_HOST:-}"
-DEPLOY_USER="${DEPLOY_USER:-$(whoami)}"
-REMOTE_DIR="${REMOTE_DIR:-/opt/minecraft/paper}"
-SERVICE="${SERVICE:-$(basename server/paper.service)}"
-DRY_RUN="${DRY_RUN:-0}"
+: "${DEPLOY_USER:=$(whoami)}"
+: "${SERVICE:=paper.service}"
+: "${DRY_RUN:=0}"
+UNIT_DIR="/etc/systemd/system"
+
+# The unit is the single source of truth for the box path: deploying anywhere
+# else would restart a service that still reads the old directory.
+UNIT_FILE="server/${SERVICE}"
+REMOTE_DIR="$(sed -n 's/^WorkingDirectory=//p' "${UNIT_FILE}")"
 
 if [ -z "$DEPLOY_HOST" ]; then
     echo "DEPLOY_HOST is not set" >&2
     exit 1
 fi
-
-if [ "$DRY_RUN" = "1" ]; then
-    echo "ssh -o BatchMode=yes -o ConnectTimeout=5 ${DEPLOY_USER}@${DEPLOY_HOST} echo OK"
-    echo "rsync -avz --checksum server/ ${DEPLOY_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/"
-    echo "ssh -o BatchMode=yes ${DEPLOY_USER}@${DEPLOY_HOST} sudo systemctl restart ${SERVICE}"
-    echo "ssh -o BatchMode=yes ${DEPLOY_USER}@${DEPLOY_HOST} sudo systemctl status ${SERVICE}"
-    exit 0
-fi
-
-if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "${DEPLOY_USER}@${DEPLOY_HOST}" echo OK >/dev/null 2>&1; then
-    echo "host ${DEPLOY_HOST} did not answer" >&2
+if [ -z "$REMOTE_DIR" ]; then
+    echo "${UNIT_FILE} does not set WorkingDirectory" >&2
     exit 1
 fi
 
-RSYNC_OUTPUT=$(rsync -avz --checksum "server/" "${DEPLOY_USER}@${DEPLOY_HOST}:${REMOTE_DIR}/" 2>&1)
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5)
+TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
 
-ssh -o BatchMode=yes "${DEPLOY_USER}@${DEPLOY_HOST}" sudo systemctl restart "${SERVICE}"
-echo "--- service state ---"
-ssh -o BatchMode=yes "${DEPLOY_USER}@${DEPLOY_HOST}" sudo systemctl status "${SERVICE}"
+# Shell access, kept apart from the deploy path.
+if [ "${1:-}" = "ssh" ]; then
+    exec ssh -t "${TARGET}"
+fi
+
+# rsync runs as root on the box: the working directory belongs to the locked
+# minecraft user, so the files are handed back to minecraft and the units stay
+# root-owned. -n fails fast instead of hanging on a password prompt.
+RSYNC_BASE=(-avz --checksum --rsync-path="sudo -n rsync")
+CONFIG_RSYNC=(rsync "${RSYNC_BASE[@]}" --chown=minecraft:minecraft
+              --exclude '*.service' --exclude 'cloud-init.yaml'
+              "server/" "${TARGET}:${REMOTE_DIR}/")
+UNIT_RSYNC=(rsync "${RSYNC_BASE[@]}" --chown=root:root --chmod=0644
+            --include '*.service' --exclude '*'
+            "server/" "${TARGET}:${UNIT_DIR}/")
+REACH=(ssh "${SSH_OPTS[@]}" "${TARGET}" echo OK)
+SUDO=(ssh "${SSH_OPTS[@]}" "${TARGET}" sudo -n)
+SUDO_CHECK=("${SUDO[@]}" true)
+RELOAD=("${SUDO[@]}" systemctl daemon-reload)
+RESTART=("${SUDO[@]}" systemctl restart "${SERVICE}")
+STATUS=("${SUDO[@]}" systemctl status "${SERVICE}" --no-pager)
+
+if [ "$DRY_RUN" = "1" ]; then
+    printf '%s\n' "${REACH[*]}" "${SUDO_CHECK[*]}" "${CONFIG_RSYNC[*]}" \
+        "${UNIT_RSYNC[*]}" "${RELOAD[*]}" "${RESTART[*]}" "${STATUS[*]}"
+    exit 0
+fi
+
+if ! "${REACH[@]}" >/dev/null 2>&1; then
+    echo "host ${DEPLOY_HOST} did not answer" >&2
+    exit 1
+fi
+if ! "${SUDO_CHECK[@]}" >/dev/null 2>&1; then
+    echo "host ${DEPLOY_HOST} does not offer passwordless sudo for ${DEPLOY_USER}" >&2
+    exit 1
+fi
+
 echo "--- changed files ---"
-echo "${RSYNC_OUTPUT}" | grep -v -E '^(sending incremental file list|sent |received |total size|bytes/sec|speedup)' || true
+"${CONFIG_RSYNC[@]}"
+"${UNIT_RSYNC[@]}"
+
+# Report the outcome even when the new configuration stops the service: the
+# state and the restart result are what the operator needs to fix it.
+rc=0
+"${RELOAD[@]}" || rc=$?
+"${RESTART[@]}" || rc=$?
+echo "--- service state ---"
+"${STATUS[@]}" || rc=$(( rc ? rc : 1 ))
+exit "$rc"

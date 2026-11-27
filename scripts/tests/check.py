@@ -1786,11 +1786,168 @@ def check_deploy():
            re.search(rf"systemctl\s+status\s+({re.escape(service_name)}|paper)", output) is not None,
            "dry-run must print a service-state query for the paper unit")
     expect("scripts/deploy.sh [dry-run]",
+           re.search(r"rsync\s+.*:/etc/systemd/system", output) is not None,
+           "dry-run must print the rsync that installs the units into /etc/systemd/system")
+    expect("scripts/deploy.sh [dry-run]",
+           "daemon-reload" in output,
+           "dry-run must print the daemon-reload the unit install needs")
+    expect("scripts/deploy.sh [dry-run]",
+           "sudo -n" in output,
+           "dry-run must show the non-interactive sudo the box requires")
+    expect("scripts/deploy.sh [dry-run]",
            "--delete" not in output,
            "dry-run must not contain a --delete rsync flag")
     expect("scripts/deploy.sh [dry-run]",
            "rm -rf" not in output,
            "dry-run must not contain an rm -rf command")
+
+
+@group("deploy-run")
+def check_deploy_run():
+    """Drive the real deploy path with fake ssh/rsync and check what it does.
+
+    The dry run shows intent; this proves the operator path actually installs
+    units, restarts, and still reports the outcome when the restart fails.
+    """
+    deploy_script = Path("scripts/deploy.sh")
+    service_name = "paper.service"
+    expect("scripts/deploy.sh", deploy_script.exists(), "scripts/deploy.sh must exist")
+    if not deploy_script.exists():
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stubs = Path(tmp) / "bin"
+        stubs.mkdir()
+        calls = Path(tmp) / "calls.log"
+        (stubs / "ssh").write_text(
+            "#!/bin/sh\n"
+            'echo "ssh $*" >> "$CALL_LOG"\n'
+            'case "$*" in\n'
+            '  *"systemctl status"*) echo "Active: active (running)";;\n'
+            '  *"sudo -n true"*) if [ "${FAKE_NO_SUDO:-0}" = 1 ]; then\n'
+            '      echo "sudo: a password is required" >&2; exit 1; fi;;\n'
+            '  *"systemctl restart"*) if [ "${FAKE_RESTART_FAIL:-0}" = 1 ]; then\n'
+            '      echo "Job for paper.service failed" >&2; exit 1; fi;;\n'
+            "esac\n"
+            "exit 0\n"
+        )
+        (stubs / "rsync").write_text(
+            "#!/bin/sh\n"
+            'echo "rsync $*" >> "$CALL_LOG"\n'
+            'echo "aikar-flags.txt"\n'
+        )
+        for name in ("ssh", "rsync"):
+            (stubs / name).chmod(0o755)
+
+        def run(command, **overrides):
+            calls.write_text("")
+            env = {
+                **os.environ,
+                "PATH": f"{stubs}:{os.environ['PATH']}",
+                "CALL_LOG": str(calls),
+                "DEPLOY_HOST": "mc-box.tailnet.ts.net",
+                "DEPLOY_USER": "ops",
+                "DRY_RUN": "0",
+                **overrides,
+            }
+            result = subprocess.run(
+                command, capture_output=True, text=True, env=env, timeout=120,
+            )
+            lines = [line for line in calls.read_text().splitlines() if line]
+            return result, result.stdout + result.stderr, lines
+
+        result, output, calls_made = run(["bash", str(deploy_script)])
+        expect("scripts/deploy.sh [run]",
+               result.returncode == 0,
+               f"deploy must succeed against a healthy host, got {result.returncode}: {output[:300]!r}")
+
+        def index(predicate):
+            for i, line in enumerate(calls_made):
+                if predicate(line):
+                    return i
+            return -1
+
+        steps = {
+            "reachability": index(lambda l: l.startswith("ssh") and "echo OK" in l),
+            "sudo check": index(lambda l: l.startswith("ssh") and "sudo -n true" in l),
+            "config rsync": index(lambda l: l.startswith("rsync") and ":/opt/minecraft/paper" in l),
+            "unit rsync": index(lambda l: l.startswith("rsync") and ":/etc/systemd/system" in l),
+            "daemon-reload": index(lambda l: "daemon-reload" in l),
+            "restart": index(lambda l: "systemctl restart" in l),
+            "status": index(lambda l: "systemctl status" in l),
+        }
+        for name, position in steps.items():
+            expect("scripts/deploy.sh [run]", position >= 0,
+                   f"deploy must actually run the {name} step; calls were {calls_made}")
+
+        ordering = [steps[name] for name in ("reachability", "sudo check", "config rsync",
+                                            "unit rsync", "daemon-reload", "restart", "status")]
+        expect("scripts/deploy.sh [run]",
+               ordering == sorted(ordering),
+               f"deploy steps must run in order, got {ordering}")
+
+        config_line = calls_made[steps["config rsync"]] if steps["config rsync"] >= 0 else ""
+        expect("scripts/deploy.sh [run]",
+               "--rsync-path=sudo -n rsync" in config_line,
+               f"config rsync must write as root on the box, got {config_line!r}")
+        expect("scripts/deploy.sh [run]",
+               "--chown=minecraft:minecraft" in config_line,
+               f"config files must land owned by minecraft, got {config_line!r}")
+        for excluded in ("cloud-init.yaml", "*.service"):
+            expect("scripts/deploy.sh [run]",
+                   excluded in config_line,
+                   f"config rsync must exclude {excluded}, got {config_line!r}")
+        unit_line = calls_made[steps["unit rsync"]] if steps["unit rsync"] >= 0 else ""
+        expect("scripts/deploy.sh [run]",
+               "--chown=root:root" in unit_line,
+               f"units must land root-owned, got {unit_line!r}")
+
+        # Relay is over the tailnet host, not the world.
+        expect("scripts/deploy.sh [run]",
+               all("mc-box.tailnet.ts.net" in line for line in calls_made),
+               f"every remote command must target DEPLOY_HOST, got {calls_made}")
+
+        # A restart that fails must still show the changed files and the state.
+        result, output, _ = run(["bash", str(deploy_script)], FAKE_RESTART_FAIL="1")
+        expect("scripts/deploy.sh [run]",
+               result.returncode != 0,
+               "deploy must exit nonzero when the service fails to restart")
+        for marker in ("--- changed files ---", "aikar-flags.txt", "--- service state ---", "Active:"):
+            expect("scripts/deploy.sh [run]",
+                   marker in output,
+                   f"a failed restart must still report {marker!r}; output was {output[:300]!r}")
+
+        # No passwordless sudo: stop before touching the box.
+        result, output, calls_made = run(["bash", str(deploy_script)], FAKE_NO_SUDO="1")
+        expect("scripts/deploy.sh [run]",
+               result.returncode != 0,
+               "deploy must exit nonzero without passwordless sudo")
+        expect("scripts/deploy.sh [run]",
+               "passwordless sudo" in output,
+               f"deploy must name the missing sudo, got {output[:200]!r}")
+        expect("scripts/deploy.sh [run]",
+               not any(line.startswith("rsync") for line in calls_made),
+               f"deploy must not copy anything without sudo, got {calls_made}")
+
+        # No second source of truth: an override cannot deploy to a directory
+        # the unit does not read, which would silently restart old config.
+        result, output, calls_made = run(["bash", str(deploy_script)], REMOTE_DIR="/srv/paper")
+        expect("scripts/deploy.sh [run]",
+               any(line.startswith("rsync") and ":/opt/minecraft/paper" in line for line in calls_made),
+               f"REMOTE_DIR must not override the unit's WorkingDirectory, got {calls_made}")
+
+        # `make ssh` opens a shell; it must never deploy.
+        result, output, calls_made = run(["make", "ssh"])
+        expect("Makefile [ssh]",
+               result.returncode == 0,
+               f"make ssh must exit 0 against a healthy host, got {result.returncode}: {output[:200]!r}")
+        expect("Makefile [ssh]",
+               any(line.startswith("ssh") and "-t" in line and "ops@mc-box.tailnet.ts.net" in line
+                   for line in calls_made),
+               f"make ssh must open an ssh shell on DEPLOY_HOST, got {calls_made}")
+        expect("Makefile [ssh]",
+               not any(line.startswith("rsync") for line in calls_made),
+               f"make ssh must not copy or restart anything, got {calls_made}")
 
 
 @group("deploy-guards")
