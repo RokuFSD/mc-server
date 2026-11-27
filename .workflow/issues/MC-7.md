@@ -4,7 +4,7 @@ title: Self-restarting Paper service and idle-guard unit
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-5, MC-6]
-status: todo
+status: done
 risk: medium
 ---
 
