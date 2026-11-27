@@ -2014,12 +2014,14 @@ echo "Apply complete! Resources: 1 added, 0 changed, 0 destroyed."
 """
 
 
-def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum="6"):
+def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum="6",
+               delay="0", budget="3600"):
     """Run scripts/apply-retry.sh against a fake tofu and return (result, calls).
 
     Contract the script must implement (the checks below rely on it):
       TOFU_BIN                 tofu executable to run (the checks pass a fake)
       RETRY_SLEEP              seconds between attempts (checks pass 0)
+      RETRY_BUDGET_SECONDS     total wall-clock budget for the loop
       RETRY_ATTEMPTS_PRIMARY   attempts at 2 OCPU / 12 GB before the fallback
       RETRY_MAX_ATTEMPTS       hard cap on total attempts
       one line per attempt:    "attempt 1/4: VM.Standard.A1.Flex 2 OCPU / 12 GB"
@@ -2037,7 +2039,8 @@ def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum=
         "FAKE_TOFU_COUNT": str(calls),
         "FAKE_TOFU_FAIL_CAPACITY": fail_capacity,
         "FAKE_TOFU_MODE": mode,
-        "RETRY_SLEEP": "0",
+        "RETRY_SLEEP": delay,
+        "RETRY_BUDGET_SECONDS": budget,
         "RETRY_ATTEMPTS_PRIMARY": primary,
         "RETRY_MAX_ATTEMPTS": maximum,
     }
@@ -2087,6 +2090,16 @@ def check_retry():
         expect("scripts/apply-retry.sh [transient]",
                SUCCESS_LINE.search(output) is not None,
                f"must report the shape that succeeded, got {output[-300:]!r}")
+        # Only variables declared in infra/variables.tf may be overridden; the
+        # shape is a literal in infra/main.tf and tofu rejects -var for it.
+        for call in calls:
+            overrides = set(re.findall(r"-var[ =](\w+)=", call))
+            expect("scripts/apply-retry.sh [args]",
+                   overrides <= {"ocpus", "memory_in_gbs"},
+                   f"must only override declared variables, got {sorted(overrides - {'ocpus', 'memory_in_gbs'})} in {call!r}")
+            expect("scripts/apply-retry.sh [args]",
+                   {"ocpus", "memory_in_gbs"} <= overrides,
+                   f"must request ocpus and memory_in_gbs explicitly, got {call!r}")
 
     # Permanent capacity failure: after the primary attempts, fall back to the
     # smallest still-sufficient shape and keep trying, then report it winning.
@@ -2124,6 +2137,18 @@ def check_retry():
         expect("scripts/apply-retry.sh [exhausted]",
                "Out of host capacity" in output,
                f"must surface tofu's capacity message, got {output[-300:]!r}")
+
+    # Permanent capacity again, but the total time budget runs out first: the
+    # loop must stop on the deadline, not only on the attempt cap.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="forever", primary="2",
+                                   maximum="6", delay="1", budget="1")
+        expect("scripts/apply-retry.sh [budget]",
+               result.returncode != 0,
+               "must exit nonzero when the retry budget runs out")
+        expect("scripts/apply-retry.sh [budget]",
+               len(calls) < 6,
+               f"the 1s budget must stop the loop before RETRY_MAX_ATTEMPTS=6, ran {len(calls)} times")
 
     # Any other error stops at once: retrying an auth failure hides it for hours.
     with tempfile.TemporaryDirectory() as tmp:
