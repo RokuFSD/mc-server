@@ -4,7 +4,7 @@ title: Deploy path: rsync over tailnet plus restart
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-7]
-status: todo
+status: done
 risk: medium
 ---
 
