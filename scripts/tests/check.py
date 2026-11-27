@@ -1063,16 +1063,24 @@ def check_gameconfig():
         expect("server/aikar-flags.txt", False, "aikar-flags.txt must exist")
     else:
         text = flags_path.read_text()
-        flags = []
-        env_match = re.search(r"^JAVA_OPTS=(.+)$", text, re.M)
-        if env_match:
-            # EnvironmentFile format: a single JAVA_OPTS assignment.
-            raw = env_match.group(1).strip()
-            flags = [f for f in raw.split() if f]
-        else:
-            # One-flag-per-line format.
-            flags = [line.split("#", 1)[0].strip() for line in text.splitlines()]
-            flags = [f for f in flags if f]
+        # systemd EnvironmentFile contract: exactly one quoted JAVA_OPTS
+        # assignment. Paper's unit expands $JAVA_OPTS word by word, so the
+        # value must be quoted here and split only at expansion time.
+        assignments = [
+            line.strip() for line in text.splitlines()
+            if line.strip().startswith("JAVA_OPTS")
+        ]
+        expect("server/aikar-flags.txt",
+               len(assignments) == 1,
+               f"must contain exactly one JAVA_OPTS assignment, got {len(assignments)}")
+        raw = ""
+        if len(assignments) == 1:
+            line = assignments[0]
+            expect("server/aikar-flags.txt",
+                   line.startswith("JAVA_OPTS=\"") and line.endswith('"'),
+                   f"JAVA_OPTS must be one double-quoted assignment, got {line[:40]!r}...")
+            raw = line[len("JAVA_OPTS="):].strip().strip('"')
+        flags = [f for f in raw.split() if f]
 
         xms = [f for f in flags if f.startswith("-Xms")]
         xmx = [f for f in flags if f.startswith("-Xmx")]
@@ -1247,27 +1255,44 @@ def check_units():
     runcmd = doc.get("runcmd", [])
     runcmd_text = "\n".join(str(cmd) for cmd in runcmd)
 
-    def writes_file(path):
-        for entry in write_files:
-            if isinstance(entry, dict) and entry.get("path") == path:
-                return True
-        return False
+    # Every installed file must be a byte-identical copy of its repository
+    # counterpart: the box boots the reviewed units and config, or nothing.
+    installed = {
+        entry.get("path"): entry.get("content")
+        for entry in write_files
+        if isinstance(entry, dict)
+    }
+    for path, content in installed.items():
+        source = Path("server") / Path(str(path)).name
+        expect("server/cloud-init.yaml",
+               source.exists(),
+               f"installs {path} but server/{source.name} does not exist in the repository")
+        if source.exists():
+            expect("server/cloud-init.yaml",
+                   content == source.read_text(),
+                   f"installed copy of {source} differs from the repository file")
+    for source in sorted(Path("server").iterdir()):
+        if source.name == "cloud-init.yaml" or not source.is_file():
+            continue
+        expect("server/cloud-init.yaml",
+               any(str(path).endswith("/" + source.name) for path in installed),
+               f"server/{source.name} is never installed by first boot")
 
-    expect("server/cloud-init.yaml",
-           writes_file("/etc/systemd/system/paper.service"),
-           "must install paper.service to /etc/systemd/system/paper.service")
-    expect("server/cloud-init.yaml",
-           writes_file("/etc/systemd/system/idle-guard.service"),
-           "must install idle-guard.service to /etc/systemd/system/idle-guard.service")
     expect("server/cloud-init.yaml",
            "systemctl daemon-reload" in runcmd_text,
            "must run systemctl daemon-reload after installing units")
     expect("server/cloud-init.yaml",
-           "systemctl enable --now paper.service" in runcmd_text,
-           "must enable and start paper.service idempotently")
+           "systemctl enable paper.service" in runcmd_text,
+           "must enable paper.service so it starts at boot")
     expect("server/cloud-init.yaml",
-           "systemctl enable --now idle-guard.service" in runcmd_text,
-           "must enable and start idle-guard.service idempotently")
+           "systemctl enable idle-guard.service" in runcmd_text,
+           "must enable idle-guard.service so it starts at boot")
+    expect("server/cloud-init.yaml",
+           re.search(r"systemctl (?:start|restart) paper\.service", runcmd_text) is not None,
+           "must start paper.service on first boot")
+    expect("server/cloud-init.yaml",
+           re.search(r"systemctl (?:start|restart) idle-guard\.service", runcmd_text) is not None,
+           "must start idle-guard.service on first boot")
 
     if not paper_service_path.exists():
         return
@@ -1291,6 +1316,15 @@ def check_units():
         expect("server/paper.service",
                env_file == "/opt/minecraft/paper/aikar-flags.txt",
                f"Service must load EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt, got {env_file!r}")
+        exec_start = svc.get("ExecStart", "")
+        # systemd splits $VAR into one word per flag; ${VAR} would pass the whole
+        # flag string to Java as a single argument.
+        expect("server/paper.service",
+               "$JAVA_OPTS" in exec_start and "${JAVA_OPTS}" not in exec_start,
+               f"ExecStart must expand $JAVA_OPTS (not ${{JAVA_OPTS}}), got {exec_start!r}")
+        expect("server/paper.service",
+               "-jar paper-server.jar nogui" in exec_start,
+               f"ExecStart must run the installed jar with nogui, got {exec_start!r}")
         expect("server/paper.service",
                svc.get("Restart") == "always",
                "Service must use Restart=always")
@@ -1325,6 +1359,40 @@ def check_units():
         expect("server/paper.service",
                install.get("WantedBy") == "multi-user.target",
                "Install must set WantedBy=multi-user.target")
+
+    # The jar the unit runs must be a pinned, verifiable artifact: an unpinned
+    # Paper download makes "the same box" untrue on the next rebuild.
+    paper_pin_path = Path("server/paper.json")
+    expect("server/paper.json", paper_pin_path.exists(),
+           "paper.json must pin the Paper build the unit runs")
+    if paper_pin_path.exists():
+        try:
+            pin = json.loads(paper_pin_path.read_text())
+        except json.JSONDecodeError as exc:
+            expect("server/paper.json", False, f"must be valid JSON: {exc}")
+            pin = None
+        if isinstance(pin, dict):
+            version = pin.get("version")
+            build = pin.get("build")
+            url = pin.get("url")
+            sha256 = pin.get("sha256")
+            expect("server/paper.json",
+                   isinstance(version, str) and isinstance(build, int),
+                   f"must pin a version and an integer build, got {version!r}/{build!r}")
+            expect("server/paper.json",
+                   isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256) is not None,
+                   f"must pin the sha256 of the jar, got {sha256!r}")
+            expect("server/paper.json",
+                   isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
+                   f"must pin an https .jar URL, got {url!r}")
+            if isinstance(url, str) and isinstance(version, str) and isinstance(build, int):
+                expect("server/paper.json",
+                       url.rsplit("/", 1)[-1] == f"paper-{version}-{build}.jar",
+                       f"URL must name build paper-{version}-{build}.jar, got {url.rsplit('/', 1)[-1]}")
+            if isinstance(url, str) and isinstance(sha256, str):
+                expect("server/paper.json",
+                       sha256 in url,
+                       "URL must be content-addressed by the same sha256, so the pin cannot point elsewhere")
 
     if not idle_guard_service_path.exists():
         return
@@ -1419,6 +1487,15 @@ def check_units_lint():
                 expect(file_name, key in allowed,
                        f"directive {key} is not a known systemd directive in [{section_name}]")
 
+    # Let systemd judge what the allowlist cannot (bad values, bad expansions).
+    if shutil.which("systemd-analyze"):
+        result = subprocess.run(
+            ["systemd-analyze", "verify", *sections],
+            capture_output=True, text=True, timeout=120,
+        )
+        expect("server/", result.returncode == 0,
+               f"systemd-analyze verify rejected the units: "
+               f"{(result.stderr or result.stdout).strip()[:300]}")
     # Every absolute path referenced by either unit must be created by the bootstrap.
     text = cloud_init_path.read_text()
     try:
@@ -1448,6 +1525,44 @@ def check_units_lint():
         for match in re.finditer(r"mkdir\s+-p\s+(\S+)", str(cmd)):
             bootstrap_paths.add(match.group(1))
             bootstrap_paths.add(os.path.dirname(match.group(1)))
+    # Artifacts the bootstrap downloads count as installed: absolute .jar paths
+    # written by runcmd (the Paper jar and every plugin jar).
+    for match in re.finditer(r"(/opt/[\w./-]+\.jar)", runcmd_text):
+        bootstrap_paths.add(match.group(1))
+
+    # The jar the unit runs is a relative WorkingDirectory path, so resolve it
+    # there before asking whether the bootstrap ever installs it.
+    paper_svc = sections.get("server/paper.service", {}).get("Service", {})
+    workdir = paper_svc.get("WorkingDirectory", "")
+    exec_args = paper_svc.get("ExecStart", "").split()
+    jar_args = [
+        arg for arg in exec_args
+        if arg.endswith(".jar") and not arg.startswith("/")
+    ]
+    expect("server/paper.service", len(jar_args) == 1,
+           f"ExecStart must name exactly one jar, got {jar_args}")
+    for jar in jar_args:
+        resolved = os.path.normpath(os.path.join(workdir, jar))
+        expect("server/paper.service",
+               resolved in bootstrap_paths,
+               f"jar {jar!r} resolves to {resolved!r}, which server/cloud-init.yaml never installs")
+    # A download that is not verified is not a pin.
+    expect("server/cloud-init.yaml",
+           "hashlib.sha256" in runcmd_text and "SystemExit" in runcmd_text,
+           "the artifact download must verify sha256 and fail the boot on a mismatch")
+    download_at = runcmd_text.find("paper-server.jar")
+    start_at = min(
+        [
+            i for i in (
+                runcmd_text.find("systemctl start paper.service"),
+                runcmd_text.find("systemctl restart paper.service"),
+            )
+            if i >= 0
+        ] or [-1]
+    )
+    expect("server/cloud-init.yaml",
+           download_at >= 0 and start_at >= 0 and download_at < start_at,
+           "the Paper jar must be installed before the unit is started: first boot has no jar otherwise")
 
     path_pattern = re.compile(r"(/(?:[a-zA-Z0-9_.\-]+/?)+)")
     for file_name, parsed in sections.items():

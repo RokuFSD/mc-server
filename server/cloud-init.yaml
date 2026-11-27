@@ -1,6 +1,9 @@
 #cloud-config
 # First-boot configuration for the Minecraft server.
 # Produces a ready Java box with no human in the loop.
+# Every write_files entry below is a byte-identical copy of a file in server/:
+# the assertion suite compares them, so the box cannot boot a different config
+# than the one in the repository.
 
 preserve_hostname: false
 
@@ -28,7 +31,7 @@ write_files:
       Group=minecraft
       WorkingDirectory=/opt/minecraft/paper
       EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt
-      ExecStart=/usr/bin/java ${JAVA_OPTS} -jar paper-server.jar nogui
+      ExecStart=/usr/bin/java $JAVA_OPTS -jar paper-server.jar nogui
       Restart=always
       RestartSec=10
       TimeoutStopSec=90
@@ -54,17 +57,19 @@ write_files:
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # JVM flags for the Paper server (MC-7).
+      # JVM flags for the Paper server, consumed as a systemd EnvironmentFile (MC-7).
       # Aikar's 4 GB set (https://mcflags.emc.gs), verbatim: the assertion suite
       # requires each flag exactly once and rejects unknown flags.
+      # One quoted assignment: paper.service expands $JAVA_OPTS into one argument per
+      # flag, while ${JAVA_OPTS} would hand Java the whole string as a single option.
       # Do not increase the heap; larger heaps make GC pauses longer, not capacity higher.
 
-      JAVA_OPTS=-Xms4G -Xmx4G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true
+      JAVA_OPTS="-Xms4G -Xmx4G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true"
   - path: /opt/minecraft/paper/server.properties
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # Game contract for MC-7: four-friend Paper server.
+      # Game contract for MC-6: four-friend Paper server.
       # Deliberate settings; no generated admin fields or secrets in this file.
 
       server-port=25575
@@ -80,9 +85,60 @@ write_files:
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # Minecraft End User License Agreement acceptance (MC-7).
+      # Minecraft End User License Agreement acceptance (MC-6).
       # This box is set up for unattended first start; eula=true records the decision.
       eula=true
+  - path: /opt/minecraft/paper/paper.json
+    owner: minecraft:minecraft
+    permissions: "0644"
+    content: |
+      {
+        "name": "Paper",
+        "version": "26.3",
+        "build": 263,
+        "url": "https://fill-data.papermc.io/v1/objects/949a1b05063d5bfd9ca324509d1d4726f2051e5bc81bc5f6f5d96f56f3a6e392/paper-26.3-263.jar",
+        "sha256": "949a1b05063d5bfd9ca324509d1d4726f2051e5bc81bc5f6f5d96f56f3a6e392"
+      }
+  - path: /opt/minecraft/paper/plugins.json
+    owner: minecraft:minecraft
+    permissions: "0644"
+    content: |
+      {
+        "schema_version": 1,
+        "platform": "paper",
+        "plugins": [
+          {
+            "name": "CoreProtect",
+            "version": "24.1",
+            "url": "https://cdn.modrinth.com/data/Lu3KuzdV/versions/3sehX6Sg/CoreProtect-CE-24.1.jar",
+            "sha256": "a2acef7c06ef201355cef07d591a6055dfed358ad768faaaaaf4e276865ecc97"
+          },
+          {
+            "name": "LuckPerms",
+            "version": "5.5.71",
+            "url": "https://cdn.modrinth.com/data/Vebnzrzj/versions/b0mk8uS6/LuckPerms-Bukkit-5.5.71.jar",
+            "sha256": "49cecb66fa1fd22a133039a490e9c1e5095a238e7cd66eb9d2a16fe6c897550d"
+          },
+          {
+            "name": "EssentialsX",
+            "version": "2.22.0",
+            "url": "https://cdn.modrinth.com/data/hXiIvTyT/versions/nY6VN1XH/EssentialsX-2.22.0.jar",
+            "sha256": "bda4685105977fca2e209820a9f0ad24275bd103390a03236f38e59bfdac58e6"
+          },
+          {
+            "name": "Chunky",
+            "version": "1.5.66",
+            "url": "https://cdn.modrinth.com/data/fALzjamp/versions/RBuKjN4k/Chunky-Paper-1.5.66.jar",
+            "sha256": "a2c7877eaacf52605f5d2b08000656fbc43f7bec1eaf6ef9e71b6b9103a9c14f"
+          },
+          {
+            "name": "spark",
+            "version": "1.10.197",
+            "url": "https://ci.lucko.me/job/spark/549/artifact/spark-bukkit/build/libs/spark-1.10.197-bukkit.jar",
+            "sha256": "769f6ceb1976b5e1a12efc2d58b5709f1bc45614be0474ef5399bf6b5f9c8b53"
+          }
+        ]
+      }
 
 # cloud-init runs each runcmd entry in its own shell, so `set -e` has to live
 # inside each script instead of once at the top of the list.
@@ -109,8 +165,34 @@ runcmd:
     fi
   - |
     set -e
-    mkdir -p /opt/minecraft/paper
+    mkdir -p /opt/minecraft/paper/plugins
+    # Pinned artifacts: a file already on disk is kept when its hash still
+    # matches, so re-running the bootstrap costs no download.
+    python3 - <<'PY'
+    import hashlib, json, pathlib, urllib.request
+    base = pathlib.Path("/opt/minecraft/paper")
+    paper = json.loads((base / "paper.json").read_text())
+    plugins = json.loads((base / "plugins.json").read_text())["plugins"]
+    targets = [(pathlib.Path("/opt/minecraft/paper/paper-server.jar"), paper)]
+    targets += [(base / "plugins" / f"{p['name']}.jar", p) for p in plugins]
+    def fetch(url):
+        # The Paper CDN rejects urllib's default User-Agent with a 403.
+        request = urllib.request.Request(url, headers={"User-Agent": "mc-server-bootstrap"})
+        return urllib.request.urlopen(request).read()
+    for dest, pin in targets:
+        data = dest.read_bytes() if dest.exists() else b""
+        if hashlib.sha256(data).hexdigest() == pin["sha256"]:
+            continue
+        data = fetch(pin["url"])
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != pin["sha256"]:
+            raise SystemExit(f"{pin['name']}: sha256 {digest} != pinned {pin['sha256']}")
+        dest.write_bytes(data)
+    PY
     chown -R minecraft:minecraft /opt/minecraft
     systemctl daemon-reload
-    systemctl enable --now paper.service
-    systemctl enable --now idle-guard.service
+    # Idle guard first: the reclaim protection must be up even if Paper fails to start.
+    systemctl enable idle-guard.service
+    systemctl restart idle-guard.service
+    systemctl enable paper.service
+    systemctl restart paper.service
