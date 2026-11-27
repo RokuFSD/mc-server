@@ -28,7 +28,7 @@ plan: ## Show the OpenTofu execution plan
 
 apply: ## Apply OpenTofu infrastructure changes
 	@if [ ! -d infra ]; then echo "infra/ module not present; cannot apply" >&2; exit 1; fi
-	@tofu -chdir=infra apply
+	@bash scripts/apply-retry.sh
 
 deploy: ## Deploy the service using scripts/deploy.sh
 	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot deploy" >&2; exit 1; fi
