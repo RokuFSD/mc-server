@@ -4,7 +4,7 @@ title: Game contract: server.properties, JVM flags, pinned plugin list
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-1]
-status: todo
+status: done
 risk: low
 ---
 
