@@ -4,7 +4,7 @@ title: First boot: minecraft user, Temurin 25, memory parked
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-4]
-status: todo
+status: done
 risk: medium
 ---
 
