@@ -1,0 +1,99 @@
+# mc-server
+
+Minecraft Java server for ~4 friends in Argentina, defined entirely as code: infrastructure and
+server configuration in one repo.
+
+## Goal
+
+A persistent, restart-proof Paper server reachable from Buenos Aires at ~30 ms, running 24/7 at
+**$0/month**, where the box, its firewall, its boot software and the game config all come from this
+repository — `tofu apply` recreates it from nothing.
+
+Constraints that shaped every decision:
+
+- **Price first.** 4 players, no revenue, so hosting is free tier or nothing.
+- **Upgradable.** The instance can grow without a rebuild, and there is a documented exit.
+- **Vanilla + plugins now, mods later.** No lock-in to a hybrid loader.
+- **Low maintenance.** Self-restarting, self-protecting, no human in the loop for months.
+
+## Decisions
+
+### Infrastructure
+
+| Decision | Value | Reason |
+|---|---|---|
+| Provider | Oracle Cloud **Always Free** | 2 OCPU / 12 GB ARM, $0 forever |
+| Region | `sa-saopaulo-1` (fallback `sa-vinhedo-1`) | ~30 ms from Buenos Aires; **home region is permanent** |
+| Shape | `VM.Standard.A1.Flex`, 2 OCPU / 12 GB, arm64 | 3x what 4 players need; no resizing needed |
+| Boot volume | 100 GB (min 47) | 200 GB free allowance, room for worlds |
+| Public IP | Reserved | Survives stop/start and resize |
+| Access | **Tailscale only**, no public port | No scanners, no DDoS, no whitelist babysitting |
+| Hard limits | never exceed 2 OCPU / 12 GB, never change region | Above that Oracle bills ~$7/OCPU/mo |
+| Exit | Vultr São Paulo ~$30/mo, in-place resize | Cheaper than Oracle PAYG (~$55/mo for 4/24) |
+| Monthly cost | **$0** | |
+
+### Software
+
+| Decision | Value | Reason |
+|---|---|---|
+| OS | Ubuntu 26.04 LTS arm64 (24.04 fallback) | Supported cloud-init image, arm64 |
+| JDK | Eclipse Temurin **25** (Adoptium apt repo) | Minecraft 26.3 and Paper 26.3 both require Java 25 |
+| Server | **Paper 26.3** | Plugin platform, better TPS than vanilla |
+| Heap | `-Xms4G -Xmx4G`, Aikar's flags | Bigger heap = longer GC pauses, not more capacity |
+| Plugins | CoreProtect, LuckPerms, EssentialsX, Chunky, spark | Grief rollback, permissions, basics, pregeneration, profiling |
+| World | Pregenerated (Chunky) before first player | Unexplored chunks are the #1 lag source |
+| `view-distance` | 8 | Cheap TPS win for 4 players |
+| Mods later | **Fabric**, never hybrid (Arclight/Mohist) | Worlds are portable; hybrids break on every new version |
+| Backups | none (accepted) | `cp -r world world.bak` before version bumps only |
+
+### Two Oracle traps, closed
+
+1. **Idle reclamation** (7 days with CPU p95 < 20% *and* network < 20% *and* memory < 20%) deletes the
+   instance. `-XX:+AlwaysPreTouch` parks memory at ~35%. A `nice -n 19 yes` burner keeps CPU high as a
+   second layer. Either one alone breaks the AND.
+2. **"Out of host capacity"** in São Paulo. Retried by looping `tofu apply`; fallback to
+   1 OCPU / 6 GB, which is still 50% more than Minecraft needs.
+
+## Tooling
+
+| Tool | Version | Role | Why this one |
+|---|---|---|---|
+| **OpenTofu** | 1.13.x | Instance, network, firewall, reserved IP | Drop-in Terraform compatibility, MPL-2.0 (Terraform moved to BUSL) |
+| **terraform-provider-oci** | ~> 9.12 | OCI API | Official Oracle provider, current release |
+| **cloud-init** | built into Ubuntu image | First-boot bootstrap | No config-management daemon to install, audit or maintain |
+| `make` | system | `plan` / `apply` / `deploy` / `ssh` | One-liners, no task runner dependency |
+| `oci` CLI | current | Manual inspection, capacity retry | Official |
+| `rsync` + ssh | system | Push config changes without rebuilding | Replaces Ansible for a single box |
+
+**Deliberately not used:** Ansible (a one-host setup does not earn an inventory and a playbook),
+Docker (another layer to debug for one process), Kubernetes (obviously), Sops/Vault (no secrets are
+committed — the OCI API key never enters the repo).
+
+Secrets live outside the repo: `~/.oci/config` for the provider, `TF_VAR_tailscale_authkey` in the
+environment.
+
+## Layout
+
+```
+infra/     OpenTofu: provider, network + firewall, instance, cloud-init render
+server/    what runs on the box: server.properties, flags.env, systemd units, plugins list
+scripts/   deploy.sh (rsync + restart), capacity retry loop
+Makefile   plan | apply | deploy | ssh | destroy
+```
+
+`infra/` owns the box. `server/` owns what runs on it; it is rendered into cloud-init on first boot
+and pushed with `scripts/deploy.sh` afterwards. Same files in both paths, so no drift.
+
+## Non-goals
+
+- Backups and disaster recovery (accepted risk, revisit if the world starts to matter).
+- Public `25565`, DDoS protection, proxy (Velocity) — the tailnet is the perimeter.
+- Multi-node, autoscaling, monitoring stack.
+- Bedrock cross-play (Geyser) — add only if a friend asks.
+
+## Next steps
+
+1. `infra/`: provider + default VCN data sources, security list, A1 instance, reserved IP.
+2. `server/`: units and config files, rendered by `cloud-init.yaml`.
+3. `scripts/deploy.sh` + `Makefile`.
+4. First apply, run Chunky overnight, `/whitelist add` the four players.
