@@ -8,10 +8,11 @@ If no group names are given, all registered groups are run.
 """
 
 import argparse
-import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 FAILURES = []
@@ -103,23 +104,26 @@ def check_skeleton_steps():
            "shell syntax check must run before the assertion suite")
     expect("Makefile", tofu_idx is not None,
            "check target must run OpenTofu checks when infra/ exists")
+    expect("Makefile", tofu_idx is not None and check_py_idx is not None
+           and check_py_idx < tofu_idx,
+           "OpenTofu checks must run after the assertion suite")
     expect("Makefile", "infra/" in check_body or "-d infra" in check_body,
            "check target must conditionally skip OpenTofu checks when infra/ is absent")
 
     # Dynamic check: a deliberately broken script must fail `make check` at the
-    # shell-syntax step and name the offending file.
-    scripts_dir = Path("scripts")
-    scripts_dir.mkdir(parents=True, exist_ok=True)
+    # shell-syntax step and name the offending file. It runs against a throwaway
+    # copy of the repository so a killed run cannot leave a broken fixture in the
+    # live scripts/ tree the gate scans.
+    with tempfile.TemporaryDirectory() as tmp:
+        copy_root = Path(tmp)
+        shutil.copy("Makefile", copy_root / "Makefile")
+        shutil.copytree("scripts", copy_root / "scripts")
+        broken = copy_root / "scripts" / "broken-syntax-test.sh"
+        broken.write_text("#!/usr/bin/env bash\nif\nfi\n")
 
-    # Clean up any stale broken-script artifacts from earlier interrupted runs.
-    for stale in scripts_dir.glob("*broken-syntax-test*.sh"):
-        stale.unlink(missing_ok=True)
-
-    broken = scripts_dir / f"z-broken-syntax-test-{os.getpid()}.sh"
-    broken.write_text("#!/usr/bin/env bash\nif\nfi\n")
-    try:
         result = subprocess.run(
             ["make", "check"],
+            cwd=copy_root,
             capture_output=True,
             text=True,
             timeout=120,
@@ -127,17 +131,13 @@ def check_skeleton_steps():
         output = result.stdout + result.stderr
         expect("Makefile", result.returncode != 0,
                "make check must exit nonzero when a script has shell syntax errors")
-        expect("Makefile", str(broken) in output,
+        expect("Makefile", "broken-syntax-test.sh" in output,
                f"shell-syntax step must name the broken script; output was: {output[:300]!r}")
-    finally:
-        broken.unlink(missing_ok=True)
 
 
 @group("skeleton-targets")
 def check_skeleton_targets():
     """Verify that the operator targets exist, are documented, and guard safely."""
-    import os as _os  # local import keeps module namespace clean
-
     mf = makefile_text()
     expect("Makefile", mf is not None, "Makefile must exist")
     if mf is None:
