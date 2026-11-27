@@ -31,8 +31,8 @@ apply: ## Apply OpenTofu infrastructure changes
 	@tofu -chdir=infra apply
 
 deploy: ## Deploy the service using scripts/deploy.sh
-	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot deploy" >&2; exit 1; fi
-	@scripts/deploy.sh
+	@if [ ! -f scripts/deploy.sh ]; then echo "scripts/deploy.sh not present; cannot deploy" >&2; exit 1; fi
+	@DEPLOY_HOST="$(DEPLOY_HOST)" DEPLOY_USER="$(DEPLOY_USER)" REMOTE_DIR="$(REMOTE_DIR)" DRY_RUN="$(DRY_RUN)" bash scripts/deploy.sh
 
 ssh: ## SSH into the deployed host via scripts/deploy.sh
 	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot ssh" >&2; exit 1; fi

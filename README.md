@@ -94,6 +94,23 @@ and pushed with `scripts/deploy.sh` afterwards. Same files in both paths, so no 
 - Secrets are supplied as environment variables such as `TF_VAR_tailscale_authkey`.
 - The default region is `sa-saopaulo-1`; use `sa-vinhedo-1` as the fallback if São Paulo is out of capacity.
 
+## Deploying configuration changes
+
+After first boot, push changes in `server/` to the box without rebuilding it:
+
+```bash
+make deploy DEPLOY_HOST=mc-box.tailnet.ts.net
+```
+
+Inputs:
+
+- `DEPLOY_HOST` (required): tailnet address of the box.
+- `DEPLOY_USER` (optional): ssh user; defaults to the current user.
+- `REMOTE_DIR` (optional): remote server working directory; defaults to `/opt/minecraft/paper`.
+- `DRY_RUN=1`: print the exact rsync, ssh and restart commands without touching the remote host.
+
+The deploy copies `server/` to the remote working directory with rsync, restarts the game service, and reports which files changed plus the resulting unit state. It never deletes the world or player data; rsync runs without `--delete`.
+
 ## Non-goals
 
 - Backups and disaster recovery (accepted risk, revisit if the world starts to matter).

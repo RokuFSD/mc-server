@@ -1609,6 +1609,105 @@ def _parse_ini_sections(text):
     return sections
 
 
+@group("deploy")
+def check_deploy():
+    """Verify the deploy script dry-run prints safe rsync + restart commands."""
+    deploy_script = Path("scripts/deploy.sh")
+    expect("scripts/deploy.sh", deploy_script.exists(), "scripts/deploy.sh must exist")
+    if not deploy_script.exists():
+        return
+
+    paper_service_path = Path("server/paper.service")
+    expect("server/paper.service", paper_service_path.exists(), "server/paper.service must exist")
+    if not paper_service_path.exists():
+        return
+    service_name = paper_service_path.name
+
+    env = {**os.environ, "DRY_RUN": "1", "DEPLOY_HOST": "mc-box.tailnet.ts.net"}
+    result = subprocess.run(
+        ["bash", str(deploy_script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    output = result.stdout + result.stderr
+
+    expect("scripts/deploy.sh [dry-run]",
+           result.returncode == 0,
+           f"dry-run must exit 0, got {result.returncode}: {output[:300]!r}")
+    expect("scripts/deploy.sh [dry-run]",
+           re.search(r"ssh\s+.*" + re.escape("mc-box.tailnet.ts.net") + r".*echo", output) is not None,
+           "dry-run must print the reachability ssh command")
+    expect("scripts/deploy.sh [dry-run]",
+           re.search(r"rsync\s+.*server[/]?\s+", output) is not None,
+           "dry-run must print an rsync command copying the local server/ directory")
+    expect("scripts/deploy.sh [dry-run]",
+           re.search(r"rsync\s+.*" + re.escape("mc-box.tailnet.ts.net") + r".*:/opt/minecraft/paper", output) is not None,
+           "dry-run must print an rsync command targeting the remote working directory on DEPLOY_HOST")
+    expect("scripts/deploy.sh [dry-run]",
+           re.search(rf"systemctl\s+restart\s+({re.escape(service_name)}|paper)", output) is not None,
+           "dry-run must print an ssh command that restarts the paper service")
+    expect("scripts/deploy.sh [dry-run]",
+           re.search(rf"systemctl\s+status\s+({re.escape(service_name)}|paper)", output) is not None,
+           "dry-run must print a service-state query for the paper unit")
+    expect("scripts/deploy.sh [dry-run]",
+           "--delete" not in output,
+           "dry-run must not contain a --delete rsync flag")
+    expect("scripts/deploy.sh [dry-run]",
+           "rm -rf" not in output,
+           "dry-run must not contain an rm -rf command")
+
+
+@group("deploy-guards")
+def check_deploy_guards():
+    """Verify deploy refuses to run without a reachable host."""
+    deploy_script = Path("scripts/deploy.sh")
+    expect("scripts/deploy.sh", deploy_script.exists(), "scripts/deploy.sh must exist")
+    if not deploy_script.exists():
+        return
+
+    # Missing DEPLOY_HOST.
+    env_missing = {k: v for k, v in os.environ.items() if k != "DEPLOY_HOST"}
+    result = subprocess.run(
+        ["bash", str(deploy_script)],
+        capture_output=True,
+        text=True,
+        env=env_missing,
+        timeout=60,
+    )
+    output = result.stdout + result.stderr
+    expect("scripts/deploy.sh [missing-host]",
+           result.returncode != 0,
+           f"missing DEPLOY_HOST must exit nonzero, got {result.returncode}: {output[:300]!r}")
+    expect("scripts/deploy.sh [missing-host]",
+           "DEPLOY_HOST" in output,
+           "missing DEPLOY_HOST must name the unset input in its message")
+    expect("scripts/deploy.sh [missing-host]",
+           "rsync" not in output and "systemctl restart" not in output,
+           "missing DEPLOY_HOST must not print rsync or restart commands")
+
+    # Unreachable DEPLOY_HOST.
+    env_unreachable = {**os.environ, "DEPLOY_HOST": "192.0.2.1"}
+    result = subprocess.run(
+        ["bash", str(deploy_script)],
+        capture_output=True,
+        text=True,
+        env=env_unreachable,
+        timeout=60,
+    )
+    output = result.stdout + result.stderr
+    expect("scripts/deploy.sh [unreachable-host]",
+           result.returncode != 0,
+           f"unreachable DEPLOY_HOST must exit nonzero, got {result.returncode}: {output[:300]!r}")
+    expect("scripts/deploy.sh [unreachable-host]",
+           "192.0.2.1" in output,
+           "unreachable DEPLOY_HOST must name the host that did not answer")
+    expect("scripts/deploy.sh [unreachable-host]",
+           "rsync" not in output and "systemctl restart" not in output,
+           "unreachable DEPLOY_HOST must not print rsync or restart commands")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Repository assertion suite with named groups.")
