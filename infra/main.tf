@@ -32,13 +32,18 @@ data "oci_core_subnets" "default" {
 }
 
 data "oci_core_images" "ubuntu_lts" {
+  # Only queried when no explicit image is given, so an override cannot be
+  # blocked by a region with no matching image or a discovery permission error.
+  count = var.image_ocid == "" ? 1 : 0
+
   compartment_id   = var.tenancy_ocid
   operating_system = "Canonical Ubuntu"
-  shape            = var.shape
+  shape            = "VM.Standard.A1.Flex"
 
+  # LTS releases only: an interim release such as 29.04 must never win this sort.
   filter {
-    name   = "display_name"
-    values = ["^Canonical-Ubuntu-\\d+\\.04-.*-(?:aarch64|arm64)-.*"]
+    name   = "operating_system_version"
+    values = ["^(24|26)\\.04$"]
     regex  = true
   }
 
@@ -50,7 +55,10 @@ locals {
   vcn_id                   = data.oci_core_vcns.default.virtual_networks[0].id
   subnet_id                = data.oci_core_subnets.default.subnets[0].id
   default_security_list_id = data.oci_core_vcns.default.virtual_networks[0].default_security_list_id
-  image_ocid               = var.image_ocid != "" ? var.image_ocid : data.oci_core_images.ubuntu_lts.images[0].id
+
+  # Zero-length when the data source is disabled; try() keeps the reference safe.
+  discovered_image_ids = flatten([for d in data.oci_core_images.ubuntu_lts : d.images[*].id])
+  image_ocid           = var.image_ocid != "" ? var.image_ocid : try(local.discovered_image_ids[0], "")
 }
 
 resource "oci_core_default_security_list" "default" {
@@ -66,7 +74,7 @@ resource "oci_core_instance" "mc" {
   compartment_id      = var.compartment_ocid
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
   display_name        = var.instance_name
-  shape               = var.shape
+  shape               = "VM.Standard.A1.Flex"
 
   shape_config {
     ocpus         = var.ocpus
@@ -85,7 +93,15 @@ resource "oci_core_instance" "mc" {
   }
 
   metadata = {
-    user_data = file("${path.module}/../server/cloud-init.yaml")
+    # OCI expects base64-encoded user_data; raw YAML is rejected or ignored.
+    user_data = base64encode(file("${path.module}/../server/cloud-init.yaml"))
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.image_ocid != ""
+      error_message = "No Ubuntu LTS image was found in this region; set image_ocid to a specific image."
+    }
   }
 }
 

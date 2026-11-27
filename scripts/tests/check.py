@@ -302,9 +302,14 @@ def check_infra():
                 "region description must name sa-vinhedo-1 as the fallback",
             )
 
+        expect(
+            "variables.tf",
+            "shape" not in var_defaults,
+            "shape must not be an input: a TF_VAR_shape override would leave the Always Free ARM shape",
+        )
+
         expected_defaults = {
             "instance_name": "mc-box",
-            "shape": "VM.Standard.A1.Flex",
             "ocpus": "2",
             "memory_in_gbs": "12",
             "boot_volume_size_in_gbs": "100",
@@ -369,8 +374,8 @@ def check_infra():
             resource_body = resource_blocks[0]
             expect(
                 "main.tf [instance]",
-                "shape" in resource_body and "var.shape" in resource_body,
-                "instance shape must come from var.shape",
+                re.search(r'shape\s*=\s*"VM\.Standard\.A1\.Flex"', resource_body) is not None,
+                'instance shape must be the literal "VM.Standard.A1.Flex"',
             )
             expect(
                 "main.tf [instance]",
@@ -602,11 +607,16 @@ def check_instance():
         if btype == "variable" and labels
     }
 
-    # Shape must be the fully qualified ARM A1 Flex free-tier shape.
+    # The shape is not an input: an override could leave the Always Free ARM shape.
     expect(
         "variables.tf [shape]",
-        var_defaults.get("shape") == "VM.Standard.A1.Flex",
-        'shape default must be "VM.Standard.A1.Flex"',
+        "shape" not in var_defaults,
+        "shape must not be a variable",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'shape\s*=\s*"VM\.Standard\.A1\.Flex"', main_text) is not None,
+        'instance shape must be the literal "VM.Standard.A1.Flex"',
     )
 
     # OCPU default and hard ceiling guard.
@@ -674,6 +684,25 @@ def check_instance():
         "boot_volume_size_in_gbs default must be 100",
     )
 
+    # The example must not name inputs the module removed: OpenTofu ignores an
+    # undeclared value silently, so a stale name would keep the defaults.
+    tfvars_example = infra_dir / ".tfvars.example"
+    expect(".tfvars.example", tfvars_example.exists(), "must document the module inputs")
+    if tfvars_example.exists():
+        example_text = tfvars_example.read_text()
+        for stale in ("instance_ocpus", "instance_memory_in_gbs", "shape =", "subnet_ocid"):
+            expect(
+                ".tfvars.example",
+                stale not in example_text,
+                f"must not set the removed input {stale!r}",
+            )
+        for current in ("ocpus", "memory_in_gbs"):
+            expect(
+                ".tfvars.example",
+                re.search(rf"^#\s*{current}\s*=", example_text, re.M) is not None,
+                f"must document the current input {current!r}",
+            )
+
     # Image must be explicit and arm64 Ubuntu LTS.
     expect(
         "variables.tf [image_ocid]",
@@ -696,13 +725,23 @@ def check_instance():
             )
             expect(
                 "main.tf [image]",
-                re.search(r'(?:aarch64|arm64)', main_text) is not None,
-                "the image data source must select an arm64 image",
+                re.search(r'shape\s*=\s*"VM\.Standard\.A1\.Flex"', main_text) is not None,
+                "the image data source must request the arm64 A1 shape",
             )
             expect(
                 "main.tf [image]",
-                r'\\d+\\.04' in main_text,
-                "the image data source must select an Ubuntu LTS release",
+                re.search(r'operating_system_version', main_text) is not None,
+                "the image data source must filter on operating_system_version (LTS only)",
+            )
+            expect(
+                "main.tf [image]",
+                re.search(r'values\s*=\s*\["\^\(24\|26\)', main_text) is not None,
+                'the LTS allowlist must be ["^(24|26)\\.04$"] so interim releases cannot match',
+            )
+            expect(
+                "main.tf [image]",
+                re.search(r'count\s*=\s*var\.image_ocid\s*==\s*""', main_text) is not None,
+                "the image data source must only run when image_ocid is empty",
             )
 
     # Variable validation blocks must enforce the free-tier ceiling in code.
@@ -743,8 +782,8 @@ def check_instance():
 
     expect(
         "main.tf [instance]",
-        re.search(r'shape\s*=\s*var\.shape', instance_body) is not None,
-        "instance shape must come from var.shape",
+        re.search(r'shape\s*=\s*"VM\.Standard\.A1\.Flex"', instance_body) is not None,
+        'instance shape must be the literal "VM.Standard.A1.Flex"',
     )
     expect(
         "main.tf [instance]",
@@ -777,6 +816,11 @@ def check_instance():
         "main.tf [instance]",
         '../server/cloud-init.yaml' in instance_body,
         "instance user_data must read server/cloud-init.yaml from the repository",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'user_data\s*=\s*base64encode\(file\(', instance_body) is not None,
+        "user_data must be base64-encoded: OCI rejects or ignores raw YAML",
     )
 
     # Instance must live in the default subnet and carry the reserved public IP.

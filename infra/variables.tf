@@ -32,12 +32,6 @@ variable "instance_name" {
   default     = "mc-box"
 }
 
-variable "shape" {
-  description = "OCI compute shape. VM.Standard.A1.Flex is the Always Free ARM shape."
-  type        = string
-  default     = "VM.Standard.A1.Flex"
-}
-
 variable "ocpus" {
   description = "Number of OCPUs. Hard ceiling is 2: above it Oracle bills ~$7 per OCPU per month."
   type        = number
