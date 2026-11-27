@@ -4,7 +4,7 @@ title: Infra root module: OCI provider, region, Free-tier variables
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-1]
-status: todo
+status: done
 risk: low
 ---
 
