@@ -2198,6 +2198,61 @@ def check_retry_limits():
                        f"must never request an x86 shape, got {call!r}")
 
 
+@group("docs")
+def check_docs():
+    """Verify the operator runbook exists and covers the full contract."""
+    runbook = Path("docs/RUNBOOK.md")
+    expect("docs/RUNBOOK.md", runbook.exists(), "docs/RUNBOOK.md must exist")
+    if not runbook.exists():
+        return
+
+    text = runbook.read_text()
+    required_headings = [
+        "# Prerequisites",
+        "# First apply",
+        "# Deploy",
+        "# Public identity",
+        "# Overnight Chunky pregeneration",
+        "# Whitelist",
+        "# Day-two operations",
+        "# Accepted risks",
+        "# Documented exit",
+    ]
+    positions = []
+    for heading in required_headings:
+        idx = text.find(heading)
+        expect(f"docs/RUNBOOK.md [{heading}]", idx >= 0,
+               f"must contain heading {heading!r}")
+        positions.append(idx)
+    expect("docs/RUNBOOK.md",
+           positions == sorted(positions) and all(p >= 0 for p in positions),
+           "required headings must appear in order")
+
+    checks = [
+        ("OCI console", "must name the OCI console for the API key"),
+        ("API keys", "must name the API keys screen"),
+        ("Tailscale admin console", "must name the Tailscale admin console"),
+        ("Generate auth key", "must name the auth-key screen"),
+        ("tailnet", "must mention joining the tailnet"),
+        ("make apply", "must name the make apply command"),
+        ("Out of host capacity", "must quote the capacity-retry message"),
+        ("make deploy", "must name the make deploy command"),
+        ("tofu output", "must name the tofu output command"),
+        ("public_ip", "must cite the public_ip output"),
+        ("Chunky", "must mention Chunky pregeneration"),
+        ("whitelist", "must mention the whitelist"),
+        ("four", "must mention the four players"),
+        ("journalctl", "must name journalctl for logs"),
+        ("systemctl restart", "must name systemctl restart"),
+        ("cp -r world world.bak", "must document the manual backup command"),
+        ("no automated backups", "must state there are no automated backups"),
+        ("idle-reclamation", "must name the idle-reclamation guard"),
+        ("Vultr São Paulo", "must name the Vultr São Paulo exit"),
+    ]
+    for needle, message in checks:
+        expect("docs/RUNBOOK.md", needle in text, message)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Repository assertion suite with named groups.")
@@ -2226,6 +2281,8 @@ def main(argv=None):
                 return Path("infra").is_dir()
             if name in ("retry", "retry-limits"):
                 return Path("scripts/apply-retry.sh").exists()
+            if name == "docs":
+                return Path("docs/RUNBOOK.md").exists()
             return True
 
         order = [name for name in GROUPS.keys() if runnable(name)]
