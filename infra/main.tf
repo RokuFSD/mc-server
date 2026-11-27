@@ -21,6 +21,11 @@ data "oci_core_subnets" "default" {
   vcn_id         = local.vcn_id
 
   filter {
+    name   = "is_default"
+    values = [true]
+  }
+
+  filter {
     name   = "prohibit_public_ip_on_vnic"
     values = [false]
   }
@@ -59,7 +64,8 @@ resource "oci_core_instance" "mc" {
   }
 
   create_vnic_details {
-    subnet_id = local.subnet_id
+    subnet_id        = local.subnet_id
+    assign_public_ip = false
   }
 }
 

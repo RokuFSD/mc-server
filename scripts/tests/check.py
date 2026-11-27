@@ -474,6 +474,17 @@ def check_network():
         "must declare an oci_core_subnets data source to discover the default subnet",
     )
 
+    expect(
+        "infra/main.tf",
+        len(re.findall(r'name\s*=\s*"is_default"', all_text)) >= 2,
+        "both the VCN and the subnet data source must filter on is_default",
+    )
+    expect(
+        "infra/main.tf",
+        re.search(r'assign_public_ip\s*=\s*false', all_text) is not None,
+        "the instance VNIC must set assign_public_ip = false so the reserved IP is the only public address",
+    )
+
     security_list_blocks = [
         (labels[0], body)
         for btype, labels, body in blocks
@@ -507,13 +518,14 @@ def check_network():
             rule_body = body[start + 1 : end]
             direction = rule_header.group(2)
             if direction == "ingress":
-                source_match = re.search(r'source\s*=\s*"([^"]+)"', rule_body)
-                if source_match:
-                    expect(
-                        "infra/main.tf",
-                        source_match.group(1) != "0.0.0.0/0",
-                        f"{res_type} ingress rule must not admit 0.0.0.0/0",
-                    )
+                # No ingress at all: the tailnet is the perimeter. An
+                # expression-valued source (local.x, a variable) would slip past
+                # any literal-CIDR comparison, so the rule's presence is the bug.
+                expect(
+                    "infra/main.tf",
+                    False,
+                    f"{res_type} must declare no ingress rules; found {rule_body.strip()[:60]!r}",
+                )
             else:
                 dest_match = re.search(r'destination\s*=\s*"([^"]+)"', rule_body)
                 if dest_match and dest_match.group(1) == "0.0.0.0/0":
