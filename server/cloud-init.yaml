@@ -27,13 +27,17 @@ write_files:
       WorkingDirectory=/opt/minecraft/paper
       ExecStart=/usr/bin/java -XX:+AlwaysPreTouch -jar paper-server.jar nogui
       Restart=on-failure
+      RestartSec=30
 
       [Install]
       WantedBy=multi-user.target
 
+# cloud-init runs each runcmd entry in its own shell, so `set -e` has to live
+# inside each script instead of once at the top of the list.
 runcmd:
-  - install -d -m 755 /etc/apt/keyrings
   - |
+    set -e
+    install -d -m 755 /etc/apt/keyrings
     python3 - <<'PY'
     import urllib.request
     urllib.request.urlretrieve(
@@ -41,18 +45,24 @@ runcmd:
         "/etc/apt/keyrings/adoptium.asc",
     )
     PY
-  - chmod 644 /etc/apt/keyrings/adoptium.asc
-  - |
+    chmod 644 /etc/apt/keyrings/adoptium.asc
     . /etc/os-release
     echo "deb [signed-by=/etc/apt/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb $VERSION_CODENAME main" > /etc/apt/sources.list.d/adoptium.list
-  - apt-get update
-  - apt-get install -y temurin-25-jdk
-  - |
-    set -e
+    apt-get update
+    apt-get install -y temurin-25-jdk
     JAVA_VERSION=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
     if [ "$JAVA_VERSION" != "25" ]; then
       echo "Bootstrap abort: java -version reports $JAVA_VERSION, expected 25" >&2
       exit 1
     fi
-  - mkdir -p /opt/minecraft/paper
-  - chown -R minecraft:minecraft /opt/minecraft
+  - |
+    set -e
+    mkdir -p /opt/minecraft/paper
+    chown -R minecraft:minecraft /opt/minecraft
+    systemctl daemon-reload
+    systemctl enable minecraft.service
+    # shortcut: first boot has no Paper jar yet, deploy pushes it; upgrade when
+    # cloud-init installs the jar itself and can start the JVM unconditionally.
+    if [ -f /opt/minecraft/paper/paper-server.jar ]; then
+      systemctl restart minecraft.service
+    fi

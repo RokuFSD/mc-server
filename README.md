@@ -64,6 +64,9 @@ Constraints that shaped every decision:
 | `make` | system | `plan` / `apply` / `deploy` / `ssh` | One-liners, no task runner dependency |
 | `oci` CLI | current | Manual inspection, capacity retry | Official |
 | `rsync` + ssh | system | Push config changes without rebuilding | Replaces Ansible for a single box |
+| python3 + PyYAML | system | Runs `make check` | Parses the cloud-init document instead of regex-matching it |
+
+`make check` needs PyYAML: `python3 -m pip install -r scripts/tests/requirements.txt`.
 
 **Deliberately not used:** Ansible (a one-host setup does not earn an inventory and a playbook),
 Docker (another layer to debug for one process), Kubernetes (obviously), Sops/Vault (no secrets are

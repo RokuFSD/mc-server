@@ -8,6 +8,7 @@ If no group names are given, all registered groups are run.
 """
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -15,7 +16,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    sys.exit(
+        "check.py needs PyYAML: "
+        "python3 -m pip install -r scripts/tests/requirements.txt"
+    )
 
 FAILURES = []
 GROUPS = {}
@@ -945,13 +952,28 @@ def check_bootstrap():
            "temurin-25-jdk" in text,
            "must install the Temurin 25 JDK package")
 
-    # Boot-failing Java 25 version check.
-    expect("server/cloud-init.yaml",
-           "java -version" in text,
-           "must run java -version to verify the installed Java version")
-    expect("server/cloud-init.yaml",
-           re.search(r'\b25\b', runcmd_text) is not None and "exit 1" in runcmd_text,
-           "must abort with a non-zero exit unless java -version reports 25")
+    # Boot-failing Java 25 version check, proven by running it: the document's
+    # own guard must reject java 21 and accept java 25, so deleting the compare
+    # or the exit cannot pass by leaving the words in place.
+    guard = re.search(r"JAVA_VERSION=.*?\n\s*fi(?=\n)", runcmd_text, re.S)
+    expect("server/cloud-init.yaml", guard is not None,
+           "must parse java -version into JAVA_VERSION and fail the boot unless it is 25")
+    if guard is not None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "java"
+            stub.write_text('#!/bin/sh\necho "openjdk version \\"$FAKE_JAVA\\" 2026-01-01" >&2\n')
+            stub.chmod(0o755)
+            script = Path(tmp) / "guard.sh"
+            script.write_text(guard.group(0) + "\n")
+            for fake, expected in (("21.0.2", 1), ("25.0.1", 0)):
+                env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "FAKE_JAVA": fake}
+                result = subprocess.run(
+                    ["bash", str(script)], capture_output=True, text=True,
+                    env=env, timeout=30,
+                )
+                expect("server/cloud-init.yaml", result.returncode == expected,
+                       f"java -version reporting {fake} must exit {expected}, "
+                       f"got {result.returncode}: {result.stderr.strip()[:120]}")
 
     # Memory-parking JVM flag.
     expect("server/cloud-init.yaml",
