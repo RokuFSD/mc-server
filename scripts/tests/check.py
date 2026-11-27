@@ -1999,6 +1999,180 @@ def check_deploy_guards():
            "unreachable DEPLOY_HOST must not print rsync or restart commands")
 
 
+FAKE_TOFU = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_TOFU_COUNT"
+n=$(wc -l < "$FAKE_TOFU_COUNT")
+if [ "${FAKE_TOFU_MODE:-capacity}" = "auth" ]; then
+    echo "Error: 401-Unauthorized, The required information to complete authentication was not provided" >&2
+    exit 1
+fi
+if [ "${FAKE_TOFU_FAIL_CAPACITY:-0}" = "forever" ] || [ "$n" -le "${FAKE_TOFU_FAIL_CAPACITY:-0}" ]; then
+    echo "Error: 500-InternalError, Out of host capacity." >&2
+    exit 1
+fi
+echo "Apply complete! Resources: 1 added, 0 changed, 0 destroyed."
+"""
+
+
+def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum="6"):
+    """Run scripts/apply-retry.sh against a fake tofu and return (result, calls).
+
+    Contract the script must implement (the checks below rely on it):
+      TOFU_BIN                 tofu executable to run (the checks pass a fake)
+      RETRY_SLEEP              seconds between attempts (checks pass 0)
+      RETRY_ATTEMPTS_PRIMARY   attempts at 2 OCPU / 12 GB before the fallback
+      RETRY_MAX_ATTEMPTS       hard cap on total attempts
+      one line per attempt:    "attempt 1/4: VM.Standard.A1.Flex 2 OCPU / 12 GB"
+      one line on success:     "success: VM.Standard.A1.Flex 2 OCPU / 12 GB"
+    """
+    work = Path(tmp)
+    fake = work / "fake-tofu"
+    fake.write_text(FAKE_TOFU)
+    fake.chmod(0o755)
+    calls = work / "calls.log"
+    calls.write_text("")
+    env = {
+        **os.environ,
+        "TOFU_BIN": str(fake),
+        "FAKE_TOFU_COUNT": str(calls),
+        "FAKE_TOFU_FAIL_CAPACITY": fail_capacity,
+        "FAKE_TOFU_MODE": mode,
+        "RETRY_SLEEP": "0",
+        "RETRY_ATTEMPTS_PRIMARY": primary,
+        "RETRY_MAX_ATTEMPTS": maximum,
+    }
+    result = subprocess.run(
+        ["bash", "scripts/apply-retry.sh"], capture_output=True, text=True,
+        env=env, timeout=120,
+    )
+    return result, [line for line in calls.read_text().splitlines() if line]
+
+
+ATTEMPT_LINE = re.compile(
+    r"attempt\s+(\d+)/(\d+):\s+VM\.Standard\.A1\.Flex\s+(\d+)\s+OCPU\s*/\s*(\d+)\s+GB",
+    re.IGNORECASE,
+)
+SUCCESS_LINE = re.compile(
+    r"success:.*VM\.Standard\.A1\.Flex\s+(\d+)\s+OCPU\s*/\s*(\d+)\s+GB",
+    re.IGNORECASE,
+)
+
+
+@group("retry")
+def check_retry():
+    """Drive scripts/apply-retry.sh with a fake tofu executable."""
+    script = Path("scripts/apply-retry.sh")
+    expect("scripts/apply-retry.sh", script.exists(), "scripts/apply-retry.sh must exist")
+    if not script.exists():
+        return
+
+    # Two out-of-capacity errors then success: exactly three requests, all at
+    # full size, and the operator is told which shape won.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="2", primary="3", maximum="6")
+        output = result.stdout + result.stderr
+        expect("scripts/apply-retry.sh [transient]",
+               result.returncode == 0,
+               f"must succeed after transient capacity errors, got {result.returncode}: {output[-300:]!r}")
+        expect("scripts/apply-retry.sh [transient]",
+               len(calls) == 3,
+               f"two capacity errors then success must run tofu exactly 3 times, ran {len(calls)}")
+        attempts = ATTEMPT_LINE.findall(output)
+        expect("scripts/apply-retry.sh [transient]",
+               len(attempts) == 3,
+               f"must print one attempt line per tofu run, got {attempts}")
+        expect("scripts/apply-retry.sh [transient]",
+               all(int(o) == 2 and int(m) == 12 for _, _, o, m in attempts),
+               f"transient capacity errors must not downgrade the shape, got {attempts}")
+        expect("scripts/apply-retry.sh [transient]",
+               SUCCESS_LINE.search(output) is not None,
+               f"must report the shape that succeeded, got {output[-300:]!r}")
+
+    # Permanent capacity failure: after the primary attempts, fall back to the
+    # smallest still-sufficient shape and keep trying, then report it winning.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="3", primary="2", maximum="5")
+        output = result.stdout + result.stderr
+        attempts = ATTEMPT_LINE.findall(output)
+        expect("scripts/apply-retry.sh [fallback]",
+               result.returncode == 0,
+               f"must succeed once the fallback shape gets capacity, got {result.returncode}: {output[-300:]!r}")
+        expect("scripts/apply-retry.sh [fallback]",
+               [(int(o), int(m)) for _, _, o, m in attempts] == [(2, 12), (2, 12), (1, 6), (1, 6)],
+               f"must request 2/12 twice then fall back to 1/6, got {attempts}")
+        expect("scripts/apply-retry.sh [fallback]",
+               len(calls) == 4 and all(
+                   re.search(r"ocpus[= ]1\b", c) and re.search(r"memory_in_gbs[= ]6\b", c)
+                   for c in calls[2:]
+               ),
+               f"the last two tofu runs must request the 1 OCPU / 6 GB shape, got {calls[2:]}")
+        success = SUCCESS_LINE.search(output)
+        expect("scripts/apply-retry.sh [fallback]",
+               success is not None and (int(success.group(1)), int(success.group(2))) == (1, 6),
+               f"must report the fallback shape as the winner, got {output[-300:]!r}")
+
+    # Permanent capacity on both shapes: stop at the attempt cap, loudly.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="forever", primary="2", maximum="4")
+        output = result.stdout + result.stderr
+        expect("scripts/apply-retry.sh [exhausted]",
+               result.returncode != 0,
+               "must exit nonzero when no attempt gets capacity")
+        expect("scripts/apply-retry.sh [exhausted]",
+               len(calls) == 4,
+               f"must stop at RETRY_MAX_ATTEMPTS=4, ran {len(calls)} times")
+        expect("scripts/apply-retry.sh [exhausted]",
+               "Out of host capacity" in output,
+               f"must surface tofu's capacity message, got {output[-300:]!r}")
+
+    # Any other error stops at once: retrying an auth failure hides it for hours.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, mode="auth")
+        output = result.stdout + result.stderr
+        expect("scripts/apply-retry.sh [auth]",
+               result.returncode != 0,
+               "a non-capacity error must exit nonzero")
+        expect("scripts/apply-retry.sh [auth]",
+               len(calls) == 1,
+               f"a non-capacity error must not be retried, ran tofu {len(calls)} times")
+        expect("scripts/apply-retry.sh [auth]",
+               "401-Unauthorized" in output,
+               f"must surface tofu's own error message, got {output[-300:]!r}")
+
+
+@group("retry-limits")
+def check_retry_limits():
+    """Verify every attempt stays inside the Always Free ceiling and on ARM."""
+    script = Path("scripts/apply-retry.sh")
+    expect("scripts/apply-retry.sh", script.exists(), "scripts/apply-retry.sh must exist")
+    if not script.exists():
+        return
+
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="forever", primary="3", maximum="6")
+        output = result.stdout + result.stderr
+        attempts = ATTEMPT_LINE.findall(output)
+        expect("scripts/apply-retry.sh [limits]",
+               len(attempts) == 6,
+               f"must print every attempt, got {len(attempts)}")
+        for index, _, ocpus, memory in attempts:
+            expect("scripts/apply-retry.sh [limits]",
+                   int(ocpus) <= 2,
+                   f"attempt {index} requests {ocpus} OCPU, above the Free ceiling of 2")
+            expect("scripts/apply-retry.sh [limits]",
+                   int(memory) <= 12,
+                   f"attempt {index} requests {memory} GB, above the Free ceiling of 12")
+        for call in calls:
+            expect("scripts/apply-retry.sh [limits]",
+                   re.search(r"ocpus[= ]2\b", call) is not None
+                   or re.search(r"ocpus[= ]1\b", call) is not None,
+                   f"every tofu run must request 1 or 2 OCPU, got {call!r}")
+            for forbidden in ("VM.Standard.E", "VM.Standard.B", "x86", "amd64"):
+                expect("scripts/apply-retry.sh [limits]",
+                       forbidden not in call,
+                       f"must never request an x86 shape, got {call!r}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Repository assertion suite with named groups.")
@@ -2019,10 +2193,17 @@ def main(argv=None):
     else:
         # Default run skips the infra group unless the module exists, so the
         # repository gate stays green before the module is created.
-        order = [
-            name for name in GROUPS.keys()
-            if name != "infra" or Path("infra").is_dir()
-        ]
+        def runnable(name):
+            # A group whose subject does not exist yet is skipped in the default
+            # run (an explicit group name still runs and fails), so the gate
+            # stays green while a slice is still unimplemented.
+            if name == "infra":
+                return Path("infra").is_dir()
+            if name in ("retry", "retry-limits"):
+                return Path("scripts/apply-retry.sh").exists()
+            return True
+
+        order = [name for name in GROUPS.keys() if runnable(name)]
 
     for name in order:
         GROUPS[name]()

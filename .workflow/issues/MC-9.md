@@ -4,7 +4,7 @@ title: Capacity retry: loop apply on out-of-capacity, 1 OCPU fallback
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: [MC-4]
-status: blocked
+status: ready
 risk: medium
 ---
 
