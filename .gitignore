@@ -20,3 +20,12 @@ tailscale-authkey
 .DS_Store
 .idea/
 .vscode/
+
+# workflow runtime (generated)
+.workflow/runs/
+.workflow/sessions/
+.workflow/telemetry.jsonl
+.workflow/telemetry.md
+.workflow/dispatch.json
+.workflow/board.md
+.workflow/register.md
