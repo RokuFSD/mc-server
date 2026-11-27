@@ -1171,7 +1171,10 @@ def check_gameconfig_plugins():
     if not isinstance(plugins, list):
         return
 
-    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "spark"}
+    # spark is deliberately absent: Paper bundles the profiler, so pinning a
+    # second copy would load none of it ("will not be loaded as this server
+    # bundles the spark profiler").
+    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky"}
     seen = set()
     for entry in plugins:
         if not isinstance(entry, dict):
@@ -1459,6 +1462,53 @@ def check_compat():
            declared == paper_version,
            f"plugins.json must record the Minecraft version it was pinned for "
            f"(paper.json says {paper_version!r}, plugins.json says {declared!r})")
+
+    # The runtime claim, proven by running the bootstrap's own gate against a
+    # fake journal: the box must not report success when Paper never came up or
+    # a plugin failed, since upstream metadata is only advisory.
+    cloud_init = Path("server/cloud-init.yaml")
+    expect("server/cloud-init.yaml", cloud_init.exists(), "cloud-init document must exist")
+    if cloud_init.exists():
+        try:
+            doc = yaml.safe_load(cloud_init.read_text())
+        except yaml.YAMLError as exc:
+            expect("server/cloud-init.yaml", False, f"must be valid YAML: {exc}")
+            doc = None
+        runcmd = doc.get("runcmd", []) if isinstance(doc, dict) else []
+        gate = str(runcmd[-1]) if runcmd else ""
+        expect("server/cloud-init.yaml",
+               "journalctl -u paper.service" in gate and "Done (" in gate,
+               "first boot must wait for Paper to report Done ( before claiming success")
+        expect("server/cloud-init.yaml",
+               "Could not load" in gate and "Error occurred while enabling" in gate,
+               "first boot must fail when a plugin fails to load or enable")
+        if "Done (" in gate:
+            cases = [
+                ("[INFO]: Done (17.9s)! For help, type \"help\"\n", 0),
+                ("[INFO]: Starting minecraft server version 26.1.2\n", 1),
+                ("[INFO]: Done (17.9s)!\n[ERROR]: Could not load 'plugins/Chunky.jar'\n", 1),
+                ("[INFO]: Done (17.9s)!\n[ERROR]: Error occurred while enabling CoreProtect v24.1\n", 1),
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                stubs = Path(tmp)
+                (stubs / "journalctl").write_text('#!/bin/sh\ncat "$FAKE_LOG"\n')
+                (stubs / "sleep").write_text("#!/bin/sh\nexit 0\n")
+                for name in ("journalctl", "sleep"):
+                    (stubs / name).chmod(0o755)
+                script = stubs / "gate.sh"
+                script.write_text(gate + "\n")
+                for fake_log, expected in cases:
+                    log = stubs / "journal.log"
+                    log.write_text(fake_log)
+                    env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "FAKE_LOG": str(log)}
+                    result = subprocess.run(
+                        ["bash", str(script)], capture_output=True, text=True,
+                        env=env, timeout=120,
+                    )
+                    expect("server/cloud-init.yaml",
+                           result.returncode == expected,
+                           f"boot gate must exit {expected} for {fake_log.splitlines()[-1][:50]!r}, "
+                           f"got {result.returncode}: {(result.stderr or result.stdout).strip()[:120]}")
 
     if os.environ.get("CHECK_NETWORK") != "1":
         return

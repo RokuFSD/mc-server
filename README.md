@@ -38,9 +38,9 @@ Constraints that shaped every decision:
 |---|---|---|
 | OS | Ubuntu 26.04 LTS arm64 (24.04 fallback) | Supported cloud-init image, arm64 |
 | JDK | Eclipse Temurin **25** (Adoptium apt repo) | Minecraft 26.x and Paper 26.x require Java 25 |
-| Server | **Paper 26.1.2**, build 74 | Newest build every pinned plugin declares support for; 26.3 would run CoreProtect and EssentialsX outside their declared range |
+| Server | **Paper 26.1.2**, build 74 | Probed locally: 26.1.2 starts with every plugin enabled and no version complaint. On 26.3, EssentialsX logs "You are running an unsupported server version", so the newer build costs a supported plugin |
 | Heap | `-Xms4G -Xmx4G`, Aikar's flags | Bigger heap = longer GC pauses, not more capacity |
-| Plugins | CoreProtect, LuckPerms, EssentialsX, Chunky, spark | Grief rollback, permissions, basics, pregeneration, profiling |
+| Plugins | CoreProtect, LuckPerms, EssentialsX, Chunky | Grief rollback, permissions, basics, pregeneration. spark is not pinned: Paper bundles it (verified in a local probe) |
 | World | Pregenerated (Chunky) before first player | Unexplored chunks are the #1 lag source |
 | `view-distance` | 8 | Cheap TPS win for 4 players |
 | Mods later | **Fabric**, never hybrid (Arclight/Mohist) | Worlds are portable; hybrids break on every new version |
@@ -72,7 +72,9 @@ The gate is offline. `CHECK_NETWORK=1 python3 scripts/tests/check.py compat` re-
 pinned artifact (~60 MB), compares its sha256, and asks Modrinth whether the pinned plugins still
 declare the pinned Minecraft version — run it when bumping Paper or a plugin.
 
-spark is pinned to an immutable CI build (no Paper release jar exists) — the sha256 is what turns a pruned build into a loud boot failure instead of a plugin-less server.
+Compatibility is checked twice: the `compat` group compares the pins with upstream metadata, and
+first boot waits for Paper to report `Done (` and fails loudly if a plugin never enabled — metadata
+is advisory, the running server is the proof.
 
 **Deliberately not used:** Ansible (a one-host setup does not earn an inventory and a playbook),
 Docker (another layer to debug for one process), Kubernetes (obviously), Sops/Vault (no secrets are

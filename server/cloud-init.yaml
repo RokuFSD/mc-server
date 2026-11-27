@@ -131,12 +131,6 @@ write_files:
             "version": "1.5.66",
             "url": "https://cdn.modrinth.com/data/fALzjamp/versions/RBuKjN4k/Chunky-Paper-1.5.66.jar",
             "sha256": "a2c7877eaacf52605f5d2b08000656fbc43f7bec1eaf6ef9e71b6b9103a9c14f"
-          },
-          {
-            "name": "spark",
-            "version": "1.10.197",
-            "url": "https://ci.lucko.me/job/spark/549/artifact/spark-bukkit/build/libs/spark-1.10.197-bukkit.jar",
-            "sha256": "769f6ceb1976b5e1a12efc2d58b5709f1bc45614be0474ef5399bf6b5f9c8b53"
           }
         ]
       }
@@ -197,3 +191,23 @@ runcmd:
     systemctl restart idle-guard.service
     systemctl enable paper.service
     systemctl restart paper.service
+  - |
+    # Compatibility is proven by the server, not by upstream metadata: wait for
+    # Paper to finish starting, then fail the boot if it never did or if a
+    # plugin failed to load.
+    ready=""
+    for _ in $(seq 1 120); do
+      if journalctl -u paper.service --no-pager -o cat 2>/dev/null | grep -q "Done ("; then
+        ready=1
+        break
+      fi
+      sleep 5
+    done
+    if [ "$ready" != 1 ]; then
+      echo "Bootstrap abort: paper.service never finished starting; see journalctl -u paper.service" >&2
+      exit 1
+    fi
+    if journalctl -u paper.service --no-pager -o cat | grep -qE "Could not load|Error occurred while enabling"; then
+      echo "Bootstrap abort: a plugin failed to load; see journalctl -u paper.service" >&2
+      exit 1
+    fi
