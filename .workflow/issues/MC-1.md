@@ -4,7 +4,7 @@ title: Toolchain skeleton: make check and operator targets
 kind: enhancement
 source: .workflow/sources/README.md
 depends_on: []
-status: todo
+status: done
 risk: low
 ---
 
