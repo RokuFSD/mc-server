@@ -1,0 +1,18 @@
+[Unit]
+Description=Minecraft Paper Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=minecraft
+Group=minecraft
+WorkingDirectory=/opt/minecraft/paper
+EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt
+ExecStart=/usr/bin/java ${JAVA_OPTS} -jar paper-server.jar nogui
+Restart=always
+RestartSec=10
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

@@ -1063,8 +1063,16 @@ def check_gameconfig():
         expect("server/aikar-flags.txt", False, "aikar-flags.txt must exist")
     else:
         text = flags_path.read_text()
-        flags = [line.split("#", 1)[0].strip() for line in text.splitlines()]
-        flags = [f for f in flags if f]
+        flags = []
+        env_match = re.search(r"^JAVA_OPTS=(.+)$", text, re.M)
+        if env_match:
+            # EnvironmentFile format: a single JAVA_OPTS assignment.
+            raw = env_match.group(1).strip()
+            flags = [f for f in raw.split() if f]
+        else:
+            # One-flag-per-line format.
+            flags = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+            flags = [f for f in flags if f]
 
         xms = [f for f in flags if f.startswith("-Xms")]
         xmx = [f for f in flags if f.startswith("-Xmx")]
@@ -1203,6 +1211,287 @@ def check_gameconfig_plugins():
     expect("server/plugins.json",
            seen == required_names,
            f"plugin list must contain exactly {sorted(required_names)}, got {sorted(seen)}")
+
+
+@group("units")
+def check_units():
+    """Verify the systemd units for Paper and the idle guard."""
+    cloud_init_path = Path("server/cloud-init.yaml")
+    paper_service_path = Path("server/paper.service")
+    idle_guard_service_path = Path("server/idle-guard.service")
+
+    expect("server/paper.service", paper_service_path.exists(),
+           "paper.service unit file must exist")
+    expect("server/idle-guard.service", idle_guard_service_path.exists(),
+           "idle-guard.service unit file must exist")
+
+    expect("server/cloud-init.yaml", cloud_init_path.exists(),
+           "cloud-init document must exist")
+    if not cloud_init_path.exists():
+        return
+
+    text = cloud_init_path.read_text()
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        expect("server/cloud-init.yaml", False,
+               f"must be valid YAML: {exc}")
+        return
+
+    if not isinstance(doc, dict):
+        expect("server/cloud-init.yaml", False,
+               "cloud-config must be a mapping")
+        return
+
+    write_files = doc.get("write_files", [])
+    runcmd = doc.get("runcmd", [])
+    runcmd_text = "\n".join(str(cmd) for cmd in runcmd)
+
+    def writes_file(path):
+        for entry in write_files:
+            if isinstance(entry, dict) and entry.get("path") == path:
+                return True
+        return False
+
+    expect("server/cloud-init.yaml",
+           writes_file("/etc/systemd/system/paper.service"),
+           "must install paper.service to /etc/systemd/system/paper.service")
+    expect("server/cloud-init.yaml",
+           writes_file("/etc/systemd/system/idle-guard.service"),
+           "must install idle-guard.service to /etc/systemd/system/idle-guard.service")
+    expect("server/cloud-init.yaml",
+           "systemctl daemon-reload" in runcmd_text,
+           "must run systemctl daemon-reload after installing units")
+    expect("server/cloud-init.yaml",
+           "systemctl enable --now paper.service" in runcmd_text,
+           "must enable and start paper.service idempotently")
+    expect("server/cloud-init.yaml",
+           "systemctl enable --now idle-guard.service" in runcmd_text,
+           "must enable and start idle-guard.service idempotently")
+
+    if not paper_service_path.exists():
+        return
+    paper_text = paper_service_path.read_text()
+
+    # Parse the unit into sections for easy inspection.
+    sections = _parse_ini_sections(paper_text)
+
+    expect("server/paper.service",
+           "Unit" in sections and "Service" in sections and "Install" in sections,
+           "must contain [Unit], [Service] and [Install] sections")
+    if "Service" in sections:
+        svc = sections["Service"]
+        expect("server/paper.service",
+               svc.get("User") == "minecraft",
+               "Service must run as User=minecraft")
+        expect("server/paper.service",
+               svc.get("WorkingDirectory") == "/opt/minecraft/paper",
+               "Service must set WorkingDirectory=/opt/minecraft/paper")
+        env_file = svc.get("EnvironmentFile")
+        expect("server/paper.service",
+               env_file == "/opt/minecraft/paper/aikar-flags.txt",
+               f"Service must load EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt, got {env_file!r}")
+        expect("server/paper.service",
+               svc.get("Restart") == "always",
+               "Service must use Restart=always")
+        restart_sec = svc.get("RestartSec")
+        try:
+            restart_sec_ok = restart_sec is not None and float(restart_sec) > 0
+        except (TypeError, ValueError):
+            restart_sec_ok = False
+        expect("server/paper.service",
+               restart_sec_ok,
+               f"Service must set a non-zero RestartSec, got {restart_sec!r}")
+        timeout = svc.get("TimeoutStopSec")
+        try:
+            timeout_ok = timeout is not None and float(timeout) >= 60
+        except (TypeError, ValueError):
+            timeout_ok = False
+        expect("server/paper.service",
+               timeout_ok,
+               f"Service must set TimeoutStopSec high enough for JVM save (>= 60), got {timeout!r}")
+    if "Unit" in sections:
+        unit = sections["Unit"]
+        after = unit.get("After", "")
+        expect("server/paper.service",
+               "network-online.target" in after,
+               f"Unit must be ordered After=network-online.target, got After={after!r}")
+        wants = unit.get("Wants", "")
+        expect("server/paper.service",
+               "network-online.target" in wants,
+               f"Unit must want network-online.target, got Wants={wants!r}")
+    if "Install" in sections:
+        install = sections["Install"]
+        expect("server/paper.service",
+               install.get("WantedBy") == "multi-user.target",
+               "Install must set WantedBy=multi-user.target")
+
+    if not idle_guard_service_path.exists():
+        return
+    idle_text = idle_guard_service_path.read_text()
+    idle_sections = _parse_ini_sections(idle_text)
+
+    expect("server/idle-guard.service",
+           "Unit" in idle_sections and "Service" in idle_sections and "Install" in idle_sections,
+           "must contain [Unit], [Service] and [Install] sections")
+    if "Service" in idle_sections:
+        svc = idle_sections["Service"]
+        exec_start = svc.get("ExecStart", "")
+        expect("server/idle-guard.service",
+               "nice -n 19" in exec_start,
+               f"ExecStart must run nice -n 19, got {exec_start!r}")
+        expect("server/idle-guard.service",
+               svc.get("Restart") == "always",
+               "Service must use Restart=always")
+        restart_sec = svc.get("RestartSec")
+        try:
+            restart_sec_ok = restart_sec is not None and float(restart_sec) > 0
+        except (TypeError, ValueError):
+            restart_sec_ok = False
+        expect("server/idle-guard.service",
+               restart_sec_ok,
+               f"Service must set a non-zero RestartSec, got {restart_sec!r}")
+    if "Install" in idle_sections:
+        install = idle_sections["Install"]
+        expect("server/idle-guard.service",
+               install.get("WantedBy") == "multi-user.target",
+               "Install must set WantedBy=multi-user.target")
+
+
+@group("units-lint")
+def check_units_lint():
+    """Reject non-systemd syntax and paths the bootstrap does not create."""
+    paper_service_path = Path("server/paper.service")
+    idle_guard_service_path = Path("server/idle-guard.service")
+    cloud_init_path = Path("server/cloud-init.yaml")
+
+    expect("server/paper.service", paper_service_path.exists(),
+           "paper.service unit file must exist")
+    expect("server/idle-guard.service", idle_guard_service_path.exists(),
+           "idle-guard.service unit file must exist")
+    expect("server/cloud-init.yaml", cloud_init_path.exists(),
+           "cloud-init document must exist")
+    if not (paper_service_path.exists() and idle_guard_service_path.exists() and cloud_init_path.exists()):
+        return
+
+    allowed_directives = {
+        "Unit": {
+            "Description", "Documentation", "After", "Wants", "Requires",
+            "Before", "Conflicts", "OnFailure", "BindsTo", "PartOf",
+            "OnFailureJobMode", "IgnoreOnIsolate", "StopWhenUnneeded",
+            "RefuseManualStart", "RefuseManualStop", "AllowIsolate",
+            "DefaultDependencies", "CollectMode", "FailureAction",
+            "SuccessAction", "RebootArgument", "SourcePath",
+        },
+        "Service": {
+            "Type", "ExecStart", "ExecStartPre", "ExecStartPost",
+            "ExecReload", "ExecStop", "ExecStopPost", "Restart",
+            "RestartSec", "TimeoutStartSec", "TimeoutStopSec",
+            "TimeoutSec", "User", "Group", "WorkingDirectory",
+            "Environment", "EnvironmentFile", "StandardInput",
+            "StandardOutput", "StandardError", "Nice", "KillMode",
+            "KillSignal", "SendSIGKILL", "WatchdogSec", "RemainAfterExit",
+            "PIDFile", "BusName", "NotifyAccess", "OOMScoreAdjust",
+            "PrivateTmp", "ProtectSystem", "ProtectHome", "NoNewPrivileges",
+            "AmbientCapabilities", "LimitNOFILE", "LimitNPROC", "LimitAS",
+            "LimitRSS", "LimitCPU", "LimitFSIZE", "LimitDATA", "LimitSTACK",
+            "LimitCORE", "LimitMEMLOCK", "LimitMSGQUEUE", "LimitNICE",
+            "LimitRTPRIO", "LimitRTTIME",
+        },
+        "Install": {
+            "WantedBy", "RequiredBy", "Also", "DefaultInstance", "Alias",
+        },
+    }
+
+    sections = {
+        "server/paper.service": _parse_ini_sections(paper_service_path.read_text()),
+        "server/idle-guard.service": _parse_ini_sections(idle_guard_service_path.read_text()),
+    }
+
+    for file_name, parsed in sections.items():
+        for section_name, directives in parsed.items():
+            if section_name not in allowed_directives:
+                expect(file_name, False,
+                       f"unknown section [{section_name}]")
+                continue
+            allowed = allowed_directives[section_name]
+            for key in directives:
+                expect(file_name, key in allowed,
+                       f"directive {key} is not a known systemd directive in [{section_name}]")
+
+    # Every absolute path referenced by either unit must be created by the bootstrap.
+    text = cloud_init_path.read_text()
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        expect("server/cloud-init.yaml", False,
+               f"must be valid YAML: {exc}")
+        return
+
+    if not isinstance(doc, dict):
+        expect("server/cloud-init.yaml", False, "cloud-config must be a mapping")
+        return
+
+    write_files = doc.get("write_files", [])
+    runcmd = doc.get("runcmd", [])
+    runcmd_text = "\n".join(str(cmd) for cmd in runcmd)
+
+    bootstrap_paths = set()
+    for entry in write_files:
+        if isinstance(entry, dict):
+            path = entry.get("path")
+            if path:
+                bootstrap_paths.add(path)
+                bootstrap_paths.add(os.path.dirname(path))
+    # Directories created by runcmd count too.
+    for cmd in runcmd:
+        for match in re.finditer(r"mkdir\s+-p\s+(\S+)", str(cmd)):
+            bootstrap_paths.add(match.group(1))
+            bootstrap_paths.add(os.path.dirname(match.group(1)))
+
+    path_pattern = re.compile(r"(/(?:[a-zA-Z0-9_.\-]+/?)+)")
+    for file_name, parsed in sections.items():
+        for section_name, directives in parsed.items():
+            for key, value in directives.items():
+                if value is None:
+                    continue
+                for match in path_pattern.finditer(str(value)):
+                    path = match.group(1).rstrip("/")
+                    if not path.startswith("/"):
+                        continue
+                    # systemd special targets and binaries are fine.
+                    if path in {
+                        "/bin/sh", "/usr/bin/sh", "/bin/bash", "/usr/bin/bash",
+                        "/usr/bin/java", "/usr/bin/nice", "/bin/nice",
+                        "/usr/bin/env", "/bin/true", "/usr/bin/true",
+                        "/usr/bin/python3", "/bin/python3",
+                        "/dev/null", "/dev/zero", "/dev/urandom",
+                    } or path.endswith(".target"):
+                        continue
+                    expect(file_name,
+                           path in bootstrap_paths,
+                           f"path {path!r} referenced by {key} is not created by server/cloud-init.yaml")
+
+
+def _parse_ini_sections(text):
+    """Parse simple INI-style unit sections into {section: {key: value}}."""
+    sections = {}
+    current = None
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        section_match = re.match(r"^\[(\w+)\]\s*$", line)
+        if section_match:
+            current = section_match.group(1)
+            sections.setdefault(current, {})
+            continue
+        if current is None:
+            continue
+        if "=" in line:
+            key, value = line.split("=", 1)
+            sections[current][key.strip()] = value.strip()
+    return sections
 
 
 def main(argv=None):

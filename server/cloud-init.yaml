@@ -13,24 +13,76 @@ users:
     lock_passwd: true
 
 write_files:
-  - path: /etc/systemd/system/minecraft.service
+  - path: /etc/systemd/system/paper.service
     owner: root:root
     permissions: "0644"
     content: |
       [Unit]
       Description=Minecraft Paper Server
-      After=network.target
+      After=network-online.target
+      Wants=network-online.target
 
       [Service]
       Type=simple
       User=minecraft
+      Group=minecraft
       WorkingDirectory=/opt/minecraft/paper
-      ExecStart=/usr/bin/java -XX:+AlwaysPreTouch -jar paper-server.jar nogui
-      Restart=on-failure
-      RestartSec=30
+      EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt
+      ExecStart=/usr/bin/java ${JAVA_OPTS} -jar paper-server.jar nogui
+      Restart=always
+      RestartSec=10
+      TimeoutStopSec=90
 
       [Install]
       WantedBy=multi-user.target
+  - path: /etc/systemd/system/idle-guard.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Idle guard CPU holder
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/nice -n 19 /usr/bin/python3 -c "while True: pass"
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /opt/minecraft/paper/aikar-flags.txt
+    owner: minecraft:minecraft
+    permissions: "0644"
+    content: |
+      # JVM flags for the Paper server (MC-7).
+      # Aikar's 4 GB set (https://mcflags.emc.gs), verbatim: the assertion suite
+      # requires each flag exactly once and rejects unknown flags.
+      # Do not increase the heap; larger heaps make GC pauses longer, not capacity higher.
+
+      JAVA_OPTS=-Xms4G -Xmx4G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true
+  - path: /opt/minecraft/paper/server.properties
+    owner: minecraft:minecraft
+    permissions: "0644"
+    content: |
+      # Game contract for MC-7: four-friend Paper server.
+      # Deliberate settings; no generated admin fields or secrets in this file.
+
+      server-port=25575
+      max-players=4
+      view-distance=8
+      simulation-distance=8
+      level-name=hearth
+      difficulty=normal
+      online-mode=true
+      enable-rcon=false
+      level-seed=
+  - path: /opt/minecraft/paper/eula.txt
+    owner: minecraft:minecraft
+    permissions: "0644"
+    content: |
+      # Minecraft End User License Agreement acceptance (MC-7).
+      # This box is set up for unattended first start; eula=true records the decision.
+      eula=true
 
 # cloud-init runs each runcmd entry in its own shell, so `set -e` has to live
 # inside each script instead of once at the top of the list.
@@ -60,9 +112,5 @@ runcmd:
     mkdir -p /opt/minecraft/paper
     chown -R minecraft:minecraft /opt/minecraft
     systemctl daemon-reload
-    systemctl enable minecraft.service
-    # shortcut: first boot has no Paper jar yet, deploy pushes it; upgrade when
-    # cloud-init installs the jar itself and can start the JVM unconditionally.
-    if [ -f /opt/minecraft/paper/paper-server.jar ]; then
-      systemctl restart minecraft.service
-    fi
+    systemctl enable --now paper.service
+    systemctl enable --now idle-guard.service

@@ -1,0 +1,11 @@
+[Unit]
+Description=Idle guard CPU holder
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/nice -n 19 /usr/bin/python3 -c "while True: pass"
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
