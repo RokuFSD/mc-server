@@ -94,10 +94,10 @@ write_files:
     content: |
       {
         "name": "Paper",
-        "version": "26.3",
-        "build": 263,
-        "url": "https://fill-data.papermc.io/v1/objects/949a1b05063d5bfd9ca324509d1d4726f2051e5bc81bc5f6f5d96f56f3a6e392/paper-26.3-263.jar",
-        "sha256": "949a1b05063d5bfd9ca324509d1d4726f2051e5bc81bc5f6f5d96f56f3a6e392"
+        "version": "26.1.2",
+        "build": 74,
+        "url": "https://fill-data.papermc.io/v1/objects/1d70b1dab9cf4a6de615209a536f3a45a2186240253c428213ce2188ab95e5f7/paper-26.1.2-74.jar",
+        "sha256": "1d70b1dab9cf4a6de615209a536f3a45a2186240253c428213ce2188ab95e5f7"
       }
   - path: /opt/minecraft/paper/plugins.json
     owner: minecraft:minecraft
@@ -106,6 +106,7 @@ write_files:
       {
         "schema_version": 1,
         "platform": "paper",
+        "minecraft": "26.1.2",
         "plugins": [
           {
             "name": "CoreProtect",

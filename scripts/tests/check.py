@@ -8,6 +8,7 @@ If no group names are given, all registered groups are run.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1424,6 +1425,89 @@ def check_units():
         expect("server/idle-guard.service",
                install.get("WantedBy") == "multi-user.target",
                "Install must set WantedBy=multi-user.target")
+
+
+@group("compat")
+def check_compat():
+    """Prove the server version and the pinned plugins agree with each other.
+
+    Offline it checks the repository's own claim: the plugin list records the
+    Minecraft version it was assembled for, and that must be the Paper build the
+    box runs. With CHECK_NETWORK=1 it also downloads every pin, compares its
+    sha256, and asks Modrinth whether the pinned artifact still declares that
+    version - the difference between "pinned" and "pinned and still true".
+    """
+    paper_path = Path("server/paper.json")
+    plugins_path = Path("server/plugins.json")
+    expect("server/paper.json", paper_path.exists(), "paper.json must exist")
+    expect("server/plugins.json", plugins_path.exists(), "plugins.json must exist")
+    if not (paper_path.exists() and plugins_path.exists()):
+        return
+
+    try:
+        paper = json.loads(paper_path.read_text())
+        manifest = json.loads(plugins_path.read_text())
+    except json.JSONDecodeError as exc:
+        expect("server/", False, f"pin files must be valid JSON: {exc}")
+        return
+
+    paper_version = paper.get("version")
+    declared = manifest.get("minecraft")
+    # Bumping one file without re-validating the other is how a box ends up on
+    # a server version its plugins never claimed to support.
+    expect("server/plugins.json",
+           declared == paper_version,
+           f"plugins.json must record the Minecraft version it was pinned for "
+           f"(paper.json says {paper_version!r}, plugins.json says {declared!r})")
+
+    if os.environ.get("CHECK_NETWORK") != "1":
+        return
+
+    import urllib.request
+
+    def fetch(url):
+        request = urllib.request.Request(url, headers={"User-Agent": "mc-server-bootstrap"})
+        return urllib.request.urlopen(request, timeout=120).read()
+
+    pins = [(paper.get("name", "Paper"), paper)] + [
+        (entry.get("name"), entry)
+        for entry in manifest.get("plugins", [])
+        if isinstance(entry, dict)
+    ]
+    for name, pin in pins:
+        url = pin.get("url") or ""
+        try:
+            data = fetch(url)
+        except Exception as exc:  # noqa: BLE001 - any failure is the finding
+            expect("server/", False, f"{name}: cannot download {url}: {exc}")
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        expect("server/",
+               digest == pin.get("sha256"),
+               f"{name}: downloaded sha256 {digest} != pinned {pin.get('sha256')}")
+        artifact = url.rsplit("/", 1)[-1]
+        expect("server/",
+               data[:2] == b"PK",
+               f"{name}: {artifact} is not a jar")
+
+        # Modrinth URLs carry the immutable version id, so its metadata is the
+        # authority on which Minecraft versions this exact artifact supports.
+        version_id = re.search(r"cdn\.modrinth\.com/data/[^/]+/versions/([^/]+)/", url)
+        if not version_id:
+            print(f"  note: {name} is not Modrinth-hosted; game-version support not checked")
+            continue
+        try:
+            meta = json.loads(fetch(f"https://api.modrinth.com/v2/version/{version_id.group(1)}"))
+        except Exception as exc:  # noqa: BLE001
+            expect("server/", False, f"{name}: cannot read Modrinth metadata: {exc}")
+            continue
+        expect("server/",
+               declared in meta.get("game_versions", []),
+               f"{name} {meta.get('version_number')} does not declare Minecraft {declared}; "
+               f"it supports {sorted(meta.get('game_versions', []))[-3:]}")
+        expect("server/",
+               str(pin.get("version")) in str(meta.get("version_number")),
+               f"{name}: pinned version {pin.get('version')} != Modrinth {meta.get('version_number')}")
 
 
 @group("units-lint")

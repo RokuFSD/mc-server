@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "platform": "paper",
+  "minecraft": "26.1.2",
   "plugins": [
     {
       "name": "CoreProtect",
