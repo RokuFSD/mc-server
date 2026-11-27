@@ -1,0 +1,22 @@
+# OpenTofu / Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*.auto.tfvars
+!*.tfvars.example
+
+# secrets
+.env
+*.pem
+*.key
+tailscale-authkey
+
+# local
+.DS_Store
+.idea/
+.vscode/
