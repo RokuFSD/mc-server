@@ -10,6 +10,8 @@ help: ## Show the available operator targets
 check: ## Run the repository soundness gate
 	@echo "==> shell syntax"
 	@shopt -s globstar nullglob; for f in scripts/**/*.sh; do bash -n "$$f" || exit 1; done
+	@echo "==> bootstrap"
+	@python3 scripts/tests/check.py bootstrap
 	@echo "==> assertions"
 	@python3 scripts/tests/check.py
 	@echo "==> tofu"

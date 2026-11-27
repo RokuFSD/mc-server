@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 FAILURES = []
 GROUPS = {}
 
@@ -879,6 +881,109 @@ def check_instance():
         len(private_ip_data) > 0,
         "must declare an oci_core_private_ips data source to discover the instance primary private IP",
     )
+
+
+@group("bootstrap")
+def check_bootstrap():
+    """Verify the first-boot cloud-init document sets up the Minecraft box."""
+    cloud_init_path = Path("server/cloud-init.yaml")
+    expect("server/cloud-init.yaml", cloud_init_path.exists(),
+           "cloud-init document must exist")
+    if not cloud_init_path.exists():
+        return
+
+    text = cloud_init_path.read_text()
+    expect("server/cloud-init.yaml", "#cloud-config" in text,
+           "must be a cloud-config document")
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        expect("server/cloud-init.yaml", False,
+               f"must be valid YAML: {exc}")
+        return
+
+    expect("server/cloud-init.yaml", isinstance(doc, dict),
+           "cloud-config must be a mapping")
+    if not isinstance(doc, dict):
+        return
+
+    # Dedicated unprivileged minecraft user.
+    users = doc.get("users", [])
+    user_names = {
+        u.get("name") for u in users
+        if isinstance(u, dict)
+    }
+    expect("server/cloud-init.yaml", "minecraft" in user_names,
+           "must create a dedicated minecraft user")
+    minecraft_user = next(
+        (u for u in users if isinstance(u, dict) and u.get("name") == "minecraft"),
+        {},
+    )
+    expect("server/cloud-init.yaml [user]",
+           minecraft_user.get("shell") in ("/usr/sbin/nologin", "/bin/false", "/usr/bin/false"),
+           "minecraft user must not have an interactive shell")
+    expect("server/cloud-init.yaml [user]",
+           minecraft_user.get("lock_passwd") is True,
+           "minecraft user must have its password locked")
+
+    # Working directory created and owned by minecraft.
+    runcmd = doc.get("runcmd", [])
+    runcmd_text = "\n".join(str(cmd) for cmd in runcmd)
+    expect("server/cloud-init.yaml",
+           "mkdir -p /opt/minecraft/paper" in runcmd_text,
+           "must create the paper working directory /opt/minecraft/paper")
+    expect("server/cloud-init.yaml",
+           "chown -R minecraft:minecraft /opt/minecraft" in runcmd_text,
+           "must set ownership of the working directory to minecraft:minecraft")
+
+    # Adoptium apt repository and Temurin 25 package.
+    expect("server/cloud-init.yaml",
+           "packages.adoptium.net" in text,
+           "must add the Adoptium apt repository")
+    expect("server/cloud-init.yaml",
+           "temurin-25-jdk" in text,
+           "must install the Temurin 25 JDK package")
+
+    # Boot-failing Java 25 version check.
+    expect("server/cloud-init.yaml",
+           "java -version" in text,
+           "must run java -version to verify the installed Java version")
+    expect("server/cloud-init.yaml",
+           re.search(r'\b25\b', runcmd_text) is not None and "exit 1" in runcmd_text,
+           "must abort with a non-zero exit unless java -version reports 25")
+
+    # Memory-parking JVM flag.
+    expect("server/cloud-init.yaml",
+           "-XX:+AlwaysPreTouch" in text,
+           "must include the -XX:+AlwaysPreTouch JVM flag")
+
+
+@group("bootstrap-wiring")
+def check_bootstrap_wiring():
+    """Verify the instance boots from the repository cloud-init and make check reports it."""
+    main_tf = Path("infra/main.tf")
+    expect("infra/main.tf", main_tf.exists(), "infra/main.tf must exist")
+    if main_tf.exists():
+        text = main_tf.read_text()
+        expect("infra/main.tf",
+               '../server/cloud-init.yaml' in text,
+               "instance user_data must read server/cloud-init.yaml from the repository")
+        expect("infra/main.tf",
+               re.search(r'user_data\s*=\s*base64encode\(file\(', text) is not None,
+               "user_data must be base64-encoded")
+
+    mf = makefile_text()
+    expect("Makefile", mf is not None, "Makefile must exist")
+    if mf is None:
+        return
+    check_body = target_body(mf, "check")
+    expect("Makefile", check_body, "Makefile must define a check target")
+    if not check_body:
+        return
+    expect("Makefile",
+           re.search(r'python3\s+scripts/tests/check\.py\s+bootstrap', check_body) is not None,
+           "make check must invoke python3 scripts/tests/check.py bootstrap")
 
 
 def main(argv=None):

@@ -1,4 +1,58 @@
 #cloud-config
 # First-boot configuration for the Minecraft server.
-# The actual server setup is added in a later slice; this placeholder wires the file reference.
+# Produces a ready Java box with no human in the loop.
+
 preserve_hostname: false
+
+package_update: true
+
+users:
+  - name: minecraft
+    system: true
+    shell: /usr/sbin/nologin
+    lock_passwd: true
+
+write_files:
+  - path: /etc/systemd/system/minecraft.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Minecraft Paper Server
+      After=network.target
+
+      [Service]
+      Type=simple
+      User=minecraft
+      WorkingDirectory=/opt/minecraft/paper
+      ExecStart=/usr/bin/java -XX:+AlwaysPreTouch -jar paper-server.jar nogui
+      Restart=on-failure
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - install -d -m 755 /etc/apt/keyrings
+  - |
+    python3 - <<'PY'
+    import urllib.request
+    urllib.request.urlretrieve(
+        "https://packages.adoptium.net/artifactory/api/gpg/key/public",
+        "/etc/apt/keyrings/adoptium.asc",
+    )
+    PY
+  - chmod 644 /etc/apt/keyrings/adoptium.asc
+  - |
+    . /etc/os-release
+    echo "deb [signed-by=/etc/apt/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb $VERSION_CODENAME main" > /etc/apt/sources.list.d/adoptium.list
+  - apt-get update
+  - apt-get install -y temurin-25-jdk
+  - |
+    set -e
+    JAVA_VERSION=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
+    if [ "$JAVA_VERSION" != "25" ]; then
+      echo "Bootstrap abort: java -version reports $JAVA_VERSION, expected 25" >&2
+      exit 1
+    fi
+  - mkdir -p /opt/minecraft/paper
+  - chown -R minecraft:minecraft /opt/minecraft
