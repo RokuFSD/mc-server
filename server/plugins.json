@@ -4,28 +4,33 @@
   "plugins": [
     {
       "name": "CoreProtect",
-      "version": "22.4",
-      "url": "https://github.com/PlayPro/CoreProtect/releases/download/v22.4/CoreProtect-22.4.jar"
+      "version": "24.1",
+      "url": "https://cdn.modrinth.com/data/Lu3KuzdV/versions/3sehX6Sg/CoreProtect-CE-24.1.jar",
+      "sha256": "a2acef7c06ef201355cef07d591a6055dfed358ad768faaaaaf4e276865ecc97"
     },
     {
       "name": "LuckPerms",
-      "version": "5.4.145",
-      "url": "https://download.luckperms.net/1526/bukkit/loader/LuckPerms-Bukkit-5.4.145.jar"
+      "version": "5.5.71",
+      "url": "https://cdn.modrinth.com/data/Vebnzrzj/versions/b0mk8uS6/LuckPerms-Bukkit-5.5.71.jar",
+      "sha256": "49cecb66fa1fd22a133039a490e9c1e5095a238e7cd66eb9d2a16fe6c897550d"
     },
     {
       "name": "EssentialsX",
-      "version": "2.21.0",
-      "url": "https://github.com/EssentialsX/Essentials/releases/download/2.21.0/EssentialsX-2.21.0.jar"
+      "version": "2.22.0",
+      "url": "https://cdn.modrinth.com/data/hXiIvTyT/versions/nY6VN1XH/EssentialsX-2.22.0.jar",
+      "sha256": "bda4685105977fca2e209820a9f0ad24275bd103390a03236f38e59bfdac58e6"
     },
     {
       "name": "Chunky",
-      "version": "1.4.36",
-      "url": "https://github.com/pop4959/Chunky/releases/download/1.4.36/Chunky-1.4.36.jar"
+      "version": "1.5.66",
+      "url": "https://cdn.modrinth.com/data/fALzjamp/versions/RBuKjN4k/Chunky-Paper-1.5.66.jar",
+      "sha256": "a2c7877eaacf52605f5d2b08000656fbc43f7bec1eaf6ef9e71b6b9103a9c14f"
     },
     {
       "name": "spark",
-      "version": "1.10.119",
-      "url": "https://github.com/lucko/spark/releases/download/v1.10.119/spark-1.10.119-bukkit.jar"
+      "version": "1.10.197",
+      "url": "https://ci.lucko.me/job/spark/549/artifact/spark-bukkit/build/libs/spark-1.10.197-bukkit.jar",
+      "sha256": "769f6ceb1976b5e1a12efc2d58b5709f1bc45614be0474ef5399bf6b5f9c8b53"
     }
   ]
 }

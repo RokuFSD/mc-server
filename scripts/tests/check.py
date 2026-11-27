@@ -1077,36 +1077,51 @@ def check_gameconfig():
 
         aikar_flags = [
             "-XX:+UseG1GC",
-            "-XX:+AlwaysPreTouch",
-            "-XX:MaxGCPauseMillis=200",
             "-XX:+ParallelRefProcEnabled",
+            "-XX:MaxGCPauseMillis=200",
+            "-XX:+UnlockExperimentalVMOptions",
             "-XX:+DisableExplicitGC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:G1NewSizePercent=30",
+            "-XX:G1MaxNewSizePercent=40",
+            "-XX:G1HeapRegionSize=8M",
+            "-XX:G1ReservePercent=20",
+            "-XX:G1HeapWastePercent=5",
+            "-XX:G1MixedGCCountTarget=4",
+            "-XX:InitiatingHeapOccupancyPercent=15",
+            "-XX:G1MixedGCLiveThresholdPercent=90",
+            "-XX:G1RSetUpdatingPauseTimePercent=5",
+            "-XX:SurvivorRatio=32",
+            "-XX:+PerfDisableSharedMem",
+            "-XX:MaxTenuringThreshold=1",
+            "-Dusing.aikars.flags=https://mcflags.emc.gs",
+            "-Daikars.new.flags=true",
         ]
+        # Exact set, not a subset: a partially copied Aikar set would tune GC
+        # differently while still looking green.
         for flag in aikar_flags:
             expect("server/aikar-flags.txt",
-                   flag in flags,
-                   f"must include Aikar flag {flag}")
-
-        g1_prefixes = [
-            "-XX:+UnlockExperimentalVMOptions",
-            "-XX:G1NewSizePercent=",
-            "-XX:G1MaxNewSizePercent=",
-            "-XX:G1HeapRegionSize=",
-            "-XX:G1ReservePercent=",
-            "-XX:G1HeapWastePercent=",
-        ]
-        for prefix in g1_prefixes:
-            expect("server/aikar-flags.txt",
-                   any(f.startswith(prefix) for f in flags),
-                   f"must include G1 tuning flag starting with {prefix}")
+                   flags.count(flag) == 1,
+                   f"must include Aikar flag {flag} exactly once")
+        expect("server/aikar-flags.txt",
+               set(flags) <= set(aikar_flags) | {"-Xms4G", "-Xmx4G"},
+               f"must contain no flags beyond the pinned Aikar set; unexpected: "
+               f"{sorted(set(flags) - set(aikar_flags) - {'-Xms4G', '-Xmx4G'})}")
 
     if not eula_path.exists():
         expect("server/eula.txt", False, "eula.txt must exist")
     else:
-        text = eula_path.read_text()
+        eula = {}
+        for line in eula_path.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            eula[key.strip()] = value.strip()
+        # Parsed, not substring-matched: the comment line mentions eula=true too.
         expect("server/eula.txt",
-               "eula=true" in text,
-               "eula must be true")
+               eula.get("eula") == "true",
+               f'eula must be set to true, got {eula.get("eula")!r}')
 
 
 @group("gameconfig-plugins")
@@ -1148,6 +1163,7 @@ def check_gameconfig_plugins():
         name = entry.get("name")
         version = entry.get("version")
         url = entry.get("url")
+        sha256 = entry.get("sha256")
         expect("server/plugins.json",
                isinstance(name, str) and name,
                "each plugin entry must have a non-empty name")
@@ -1157,12 +1173,18 @@ def check_gameconfig_plugins():
         expect("server/plugins.json",
                isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
                "each plugin entry must have an https URL ending in .jar")
+        expect("server/plugins.json",
+               isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256) is not None,
+               f"every entry needs the sha256 of its exact jar (download flow verifies it); {name} has {sha256!r}")
         if isinstance(name, str) and name:
             seen.add(name)
         if isinstance(url, str) and url and isinstance(version, str) and version:
+            # The artifact name, not the whole URL: a substring match would let
+            # 5.4.14 pass against ...-5.4.145.jar.
+            filename = url.rsplit("/", 1)[-1]
             expect("server/plugins.json",
-                   version in url,
-                   f"URL for {name} must contain its pinned version {version}")
+                   re.search(rf"(?<!\d){re.escape(version)}(?!\d)", filename) is not None,
+                   f"URL for {name} must name version {version} in the artifact, got {filename}")
             for marker in ("latest", "lastSuccessful", "SNAPSHOT"):
                 expect("server/plugins.json",
                        marker not in url,
@@ -1172,6 +1194,12 @@ def check_gameconfig_plugins():
                        token not in url,
                        f"URL for {name} must not contain architecture-specific token {token!r}")
 
+    expect("server/plugins.json",
+           len(plugins) == len(required_names),
+           f"plugin list must have exactly {len(required_names)} entries, got {len(plugins)}")
+    expect("server/plugins.json",
+           len(seen) == len(plugins),
+           "each plugin must be listed exactly once; duplicate names would be installed twice")
     expect("server/plugins.json",
            seen == required_names,
            f"plugin list must contain exactly {sorted(required_names)}, got {sorted(seen)}")
