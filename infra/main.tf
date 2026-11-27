@@ -31,10 +31,26 @@ data "oci_core_subnets" "default" {
   }
 }
 
+data "oci_core_images" "ubuntu_lts" {
+  compartment_id   = var.tenancy_ocid
+  operating_system = "Canonical Ubuntu"
+  shape            = var.shape
+
+  filter {
+    name   = "display_name"
+    values = ["^Canonical-Ubuntu-\\d+\\.04-.*-(?:aarch64|arm64)-.*"]
+    regex  = true
+  }
+
+  sort_by    = "TIMECREATED"
+  sort_order = "DESC"
+}
+
 locals {
   vcn_id                   = data.oci_core_vcns.default.virtual_networks[0].id
   subnet_id                = data.oci_core_subnets.default.subnets[0].id
   default_security_list_id = data.oci_core_vcns.default.virtual_networks[0].default_security_list_id
+  image_ocid               = var.image_ocid != "" ? var.image_ocid : data.oci_core_images.ubuntu_lts.images[0].id
 }
 
 resource "oci_core_default_security_list" "default" {
@@ -53,19 +69,23 @@ resource "oci_core_instance" "mc" {
   shape               = var.shape
 
   shape_config {
-    ocpus         = var.instance_ocpus
-    memory_in_gbs = var.instance_memory_in_gbs
+    ocpus         = var.ocpus
+    memory_in_gbs = var.memory_in_gbs
   }
 
   source_details {
     source_type             = "image"
-    source_id               = var.source_image_ocid
+    source_id               = local.image_ocid
     boot_volume_size_in_gbs = var.boot_volume_size_in_gbs
   }
 
   create_vnic_details {
     subnet_id        = local.subnet_id
     assign_public_ip = false
+  }
+
+  metadata = {
+    user_data = file("${path.module}/../server/cloud-init.yaml")
   }
 }
 

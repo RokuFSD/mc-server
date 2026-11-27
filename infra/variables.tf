@@ -20,9 +20,10 @@ variable "compartment_ocid" {
   type        = string
 }
 
-variable "source_image_ocid" {
-  description = "OCID of the OS image used to boot the instance."
+variable "image_ocid" {
+  description = "OCID of the arm64 Ubuntu LTS image used to boot the instance. When empty, the module discovers the latest Canonical Ubuntu LTS aarch64 image in the region."
   type        = string
+  default     = ""
 }
 
 variable "instance_name" {
@@ -37,16 +38,26 @@ variable "shape" {
   default     = "VM.Standard.A1.Flex"
 }
 
-variable "instance_ocpus" {
+variable "ocpus" {
   description = "Number of OCPUs. Hard ceiling is 2: above it Oracle bills ~$7 per OCPU per month."
   type        = number
   default     = 2
+
+  validation {
+    condition     = var.ocpus <= 2
+    error_message = "ocpus must not exceed the Always Free ceiling of 2."
+  }
 }
 
-variable "instance_memory_in_gbs" {
+variable "memory_in_gbs" {
   description = "Memory in GB. Hard ceiling is 12; 4 players need a fraction of it."
   type        = number
   default     = 12
+
+  validation {
+    condition     = var.memory_in_gbs <= 12
+    error_message = "memory_in_gbs must not exceed the Always Free ceiling of 12."
+  }
 }
 
 variable "boot_volume_size_in_gbs" {

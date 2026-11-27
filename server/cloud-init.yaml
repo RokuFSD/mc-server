@@ -1,0 +1,4 @@
+#cloud-config
+# First-boot configuration for the Minecraft server.
+# The actual server setup is added in a later slice; this placeholder wires the file reference.
+preserve_hostname: false

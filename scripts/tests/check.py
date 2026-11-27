@@ -305,8 +305,8 @@ def check_infra():
         expected_defaults = {
             "instance_name": "mc-box",
             "shape": "VM.Standard.A1.Flex",
-            "instance_ocpus": "2",
-            "instance_memory_in_gbs": "12",
+            "ocpus": "2",
+            "memory_in_gbs": "12",
             "boot_volume_size_in_gbs": "100",
         }
         for var_name, expected_default in expected_defaults.items():
@@ -315,6 +315,12 @@ def check_infra():
                 var_defaults.get(var_name) == expected_default,
                 f'{var_name} default must be "{expected_default}"',
             )
+
+        expect(
+            "variables.tf",
+            "image_ocid" in var_defaults,
+            "must declare image_ocid variable for the boot image",
+        )
 
     if main_tf.exists():
         main_text = main_tf.read_text()
@@ -368,13 +374,13 @@ def check_infra():
             )
             expect(
                 "main.tf [instance]",
-                "ocpus" in resource_body and "var.instance_ocpus" in resource_body,
-                "instance ocpus must come from var.instance_ocpus",
+                "ocpus" in resource_body and "var.ocpus" in resource_body,
+                "instance ocpus must come from var.ocpus",
             )
             expect(
                 "main.tf [instance]",
-                "memory_in_gbs" in resource_body and "var.instance_memory_in_gbs" in resource_body,
-                "instance memory must come from var.instance_memory_in_gbs",
+                "memory_in_gbs" in resource_body and "var.memory_in_gbs" in resource_body,
+                "instance memory must come from var.memory_in_gbs",
             )
             expect(
                 "main.tf [instance]",
@@ -566,6 +572,269 @@ def check_network():
             re.search(r'private_ip_id\s*=\s*[^\n]*data\.oci_core_private_ips', public_ip_body) is not None,
             "private_ip_id must reference the primary private IP data source",
         )
+
+
+@group("instance")
+def check_instance():
+    """Verify the A1 Flex instance sizing, image, boot volume, and network wiring."""
+    infra_dir = Path("infra")
+    if not infra_dir.is_dir():
+        expect("infra/", False, "infra/ directory must exist")
+        return
+
+    variables_tf = infra_dir / "variables.tf"
+    main_tf = infra_dir / "main.tf"
+
+    if not variables_tf.exists():
+        expect("variables.tf", False, "variables.tf must exist")
+        return
+    if not main_tf.exists():
+        expect("main.tf", False, "main.tf must exist")
+        return
+
+    variables_text = variables_tf.read_text()
+    main_text = main_tf.read_text()
+
+    variables_blocks = top_level_blocks(variables_text)
+    var_defaults = {
+        labels[0]: extract_default(body)
+        for btype, labels, body in variables_blocks
+        if btype == "variable" and labels
+    }
+
+    # Shape must be the fully qualified ARM A1 Flex free-tier shape.
+    expect(
+        "variables.tf [shape]",
+        var_defaults.get("shape") == "VM.Standard.A1.Flex",
+        'shape default must be "VM.Standard.A1.Flex"',
+    )
+
+    # OCPU default and hard ceiling guard.
+    ocpus_default = var_defaults.get("ocpus")
+    expect(
+        "variables.tf [ocpus]",
+        ocpus_default is not None,
+        "ocpus variable must have a default",
+    )
+    if ocpus_default is not None:
+        try:
+            ocpus_num = int(ocpus_default)
+        except ValueError:
+            ocpus_num = None
+        expect(
+            "variables.tf [ocpus]",
+            ocpus_num is not None,
+            "ocpus default must be an integer",
+        )
+        if ocpus_num is not None:
+            expect(
+                "variables.tf [ocpus]",
+                ocpus_num <= 2,
+                f"ocpus default ({ocpus_num}) must not exceed the Always Free ceiling of 2",
+            )
+            expect(
+                "variables.tf [ocpus]",
+                ocpus_num == 2,
+                f"ocpus default ({ocpus_num}) must sit exactly at the Always Free ceiling of 2",
+            )
+
+    # Memory default and hard ceiling guard.
+    memory_default = var_defaults.get("memory_in_gbs")
+    expect(
+        "variables.tf [memory_in_gbs]",
+        memory_default is not None,
+        "memory_in_gbs variable must have a default",
+    )
+    if memory_default is not None:
+        try:
+            memory_num = int(memory_default)
+        except ValueError:
+            memory_num = None
+        expect(
+            "variables.tf [memory_in_gbs]",
+            memory_num is not None,
+            "memory_in_gbs default must be an integer",
+        )
+        if memory_num is not None:
+            expect(
+                "variables.tf [memory_in_gbs]",
+                memory_num <= 12,
+                f"memory_in_gbs default ({memory_num}) must not exceed the Always Free ceiling of 12",
+            )
+            expect(
+                "variables.tf [memory_in_gbs]",
+                memory_num == 12,
+                f"memory_in_gbs default ({memory_num}) must sit exactly at the Always Free ceiling of 12",
+            )
+
+    # Boot volume must be 100 GB.
+    expect(
+        "variables.tf [boot_volume_size_in_gbs]",
+        var_defaults.get("boot_volume_size_in_gbs") == "100",
+        "boot_volume_size_in_gbs default must be 100",
+    )
+
+    # Image must be explicit and arm64 Ubuntu LTS.
+    expect(
+        "variables.tf [image_ocid]",
+        "image_ocid" in var_defaults,
+        "must declare image_ocid variable for the boot image",
+    )
+    if "image_ocid" in var_defaults:
+        image_default = var_defaults["image_ocid"]
+        has_image_ds = "oci_core_images" in main_text
+        expect(
+            "variables.tf [image_ocid]",
+            bool(image_default) or has_image_ds,
+            "image_ocid must have a default or the module must discover an Ubuntu arm64 LTS image via a data source",
+        )
+        if has_image_ds:
+            expect(
+                "main.tf [image]",
+                "Canonical Ubuntu" in main_text,
+                "the image data source must filter for Canonical Ubuntu",
+            )
+            expect(
+                "main.tf [image]",
+                re.search(r'(?:aarch64|arm64)', main_text) is not None,
+                "the image data source must select an arm64 image",
+            )
+            expect(
+                "main.tf [image]",
+                r'\\d+\\.04' in main_text,
+                "the image data source must select an Ubuntu LTS release",
+            )
+
+    # Variable validation blocks must enforce the free-tier ceiling in code.
+    ocpus_block = next(
+        (body for btype, labels, body in variables_blocks
+         if btype == "variable" and labels == ["ocpus"]),
+        "",
+    )
+    expect(
+        "variables.tf [ocpus]",
+        "validation" in ocpus_block and "ocpus <= 2" in ocpus_block,
+        "ocpus variable must have a validation block rejecting values above 2",
+    )
+
+    memory_block = next(
+        (body for btype, labels, body in variables_blocks
+         if btype == "variable" and labels == ["memory_in_gbs"]),
+        "",
+    )
+    expect(
+        "variables.tf [memory_in_gbs]",
+        "validation" in memory_block and "memory_in_gbs <= 12" in memory_block,
+        "memory_in_gbs variable must have a validation block rejecting values above 12",
+    )
+
+    # Inspect the instance resource.
+    main_blocks = top_level_blocks(main_text)
+    instance_blocks = [
+        body
+        for btype, labels, body in main_blocks
+        if btype == "resource" and labels and labels[0] == "oci_core_instance"
+    ]
+    expect("main.tf", len(instance_blocks) >= 1, "must declare an oci_core_instance resource")
+    if not instance_blocks:
+        return
+
+    instance_body = instance_blocks[0]
+
+    expect(
+        "main.tf [instance]",
+        re.search(r'shape\s*=\s*var\.shape', instance_body) is not None,
+        "instance shape must come from var.shape",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'ocpus\s*=\s*var\.ocpus', instance_body) is not None,
+        "instance ocpus must come from var.ocpus",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'memory_in_gbs\s*=\s*var\.memory_in_gbs', instance_body) is not None,
+        "instance memory must come from var.memory_in_gbs",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'boot_volume_size_in_gbs\s*=\s*var\.boot_volume_size_in_gbs', instance_body) is not None,
+        "instance boot volume size must come from var.boot_volume_size_in_gbs",
+    )
+    expect(
+        "main.tf [instance]",
+        re.search(r'source_id\s*=\s*[^\n]*(var\.image_ocid|local\.image_ocid|data\.oci_core_images)', instance_body) is not None,
+        "instance source_id must select the arm64 Ubuntu LTS image",
+    )
+
+    # Cloud-init first-boot data must come from a file under server/.
+    expect(
+        "main.tf [instance]",
+        "user_data" in instance_body,
+        "instance must pass cloud-init user_data",
+    )
+    expect(
+        "main.tf [instance]",
+        '../server/cloud-init.yaml' in instance_body,
+        "instance user_data must read server/cloud-init.yaml from the repository",
+    )
+
+    # Instance must live in the default subnet and carry the reserved public IP.
+    expect(
+        "main.tf [instance]",
+        re.search(r'subnet_id\s*=\s*local\.subnet_id', instance_body) is not None,
+        "instance must be placed in the default subnet via local.subnet_id",
+    )
+
+    public_ip_blocks = [
+        body
+        for btype, labels, body in main_blocks
+        if btype == "resource" and labels and labels[0] == "oci_core_public_ip"
+    ]
+    expect(
+        "main.tf",
+        len(public_ip_blocks) > 0,
+        "must declare an oci_core_public_ip resource to attach a reserved public IP",
+    )
+    if public_ip_blocks:
+        public_ip_body = public_ip_blocks[0]
+        expect(
+            "main.tf [public_ip]",
+            re.search(r'lifetime\s*=\s*"RESERVED"', public_ip_body) is not None,
+            'oci_core_public_ip must have lifetime = "RESERVED"',
+        )
+        expect(
+            "main.tf [public_ip]",
+            "private_ip_id" in public_ip_body,
+            "oci_core_public_ip must set private_ip_id to attach to the instance",
+        )
+        expect(
+            "main.tf [public_ip]",
+            re.search(r'private_ip_id\s*=\s*[^\n]*data\.oci_core_private_ips\.mc_primary', public_ip_body) is not None,
+            "private_ip_id must reference the instance's primary private IP",
+        )
+
+    vnic_attachment_data = [
+        body
+        for btype, labels, body in main_blocks
+        if btype == "data" and labels and labels[0] == "oci_core_vnic_attachments"
+    ]
+    expect(
+        "main.tf",
+        len(vnic_attachment_data) > 0,
+        "must declare an oci_core_vnic_attachments data source to discover the instance VNIC",
+    )
+
+    private_ip_data = [
+        body
+        for btype, labels, body in main_blocks
+        if btype == "data" and labels and labels[0] == "oci_core_private_ips"
+    ]
+    expect(
+        "main.tf",
+        len(private_ip_data) > 0,
+        "must declare an oci_core_private_ips data source to discover the instance primary private IP",
+    )
 
 
 def main(argv=None):
