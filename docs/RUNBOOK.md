@@ -4,78 +4,75 @@ This runbook takes a human from an empty clone of this repository to a running
 Minecraft Paper server with exactly four whitelisted friends. It also covers
 the day-two commands and the honest risks accepted by this cheap plan.
 
-Each step names the exact command or the exact console screen it expects. Do
-not skip the one-time setup outside the repository: the box cannot authenticate
-or be reached without it.
+Every step names the exact command or the exact console screen it expects. The
+box has no public SSH port: it joins your tailnet on first boot and is reachable
+only there, so the one-time Tailscale setup below is not optional.
 
 # Prerequisites
 
 Do these once, outside the repository, on the machine that will run `make apply`.
 
-## Create an OCI API key
+## Create the OCI API key
 
 1. Open the OCI console and sign in.
 2. Go to **Identity → Users → your operator user → API keys**.
-3. Click **Add API key**.
-4. Choose **Generate API key pair**, download the private key, and copy the
-   fingerprint shown on the **Configuration file preview** screen.
-5. On your local machine, create or edit `~/.oci/config`:
+3. Click **Add API key**, then **Generate API key pair**, and download the
+   private key. The **API keys** screen and the **Configuration file preview**
+   screen both show the key's fingerprint, which the next step asks for.
+4. Register the key with the OCI CLI, which writes `~/.oci/config`:
 
-```ini
-[DEFAULT]
-user=<your user OCID>
-fingerprint=<the fingerprint from the API keys screen>
-key_file=<absolute path to the downloaded private key>
-tenancy=<your tenancy OCID>
-region=sa-saopaulo-1
+```bash
+oci setup config
 ```
 
-The default profile name is `DEFAULT`; the infrastructure reads it from the
-`config_file_profile` variable.
+Answer its prompts with your user OCID, tenancy OCID, region `sa-saopaulo-1`,
+the path to the downloaded private key, and that fingerprint. The result is a
+`DEFAULT` profile; the infrastructure reads it through the
+`config_file_profile` variable, and nothing secret enters this repository.
 
-## Export the required OCI inputs
+## Create the Tailscale auth key
 
-The OpenTofu module needs the tenancy and compartment OCIDs as environment
-variables. In the same shell you will run `make` from:
+The box joins your tailnet by itself on first boot, using this key.
+
+1. Open the **Tailscale admin console**.
+2. Go to **Settings → Keys** and click **Generate auth key**.
+3. Set **Reusable** off and **Ephemeral** off, give it a 1-day expiry, and
+   copy the `tskey-auth-...` value.
+
+Reusable off because the key is single-use: it is also stored in the OpenTofu
+state, and a second box should need a second key. Ephemeral off because an
+ephemeral node is removed from the tailnet when it goes offline, and a stopped
+instance would then be unreachable for good.
+
+## Allow Tailscale SSH
+
+There is no SSH key and no open port 22: you log in as your tailnet identity.
+Without the rule below the box answers nothing.
+
+1. Open the **Tailscale admin console → Access controls**.
+2. Add this to the policy file and click **Save**:
+
+```json
+"ssh": [
+  { "action": "accept", "src": ["autogroup:member"], "users": ["autogroup:nonroot"] }
+]
+```
+
+## Export the required inputs
+
+In the same shell you will run `make` from:
 
 ```bash
 export TF_VAR_tenancy_ocid="<your tenancy OCID>"
 export TF_VAR_compartment_ocid="<the compartment OCID where the instance lives>"
+export TF_VAR_tailscale_authkey="tskey-auth-..."
 ```
 
-These match the `tenancy_ocid` and `compartment_ocid` variables in
-`infra/variables.tf`, which have no defaults.
-
-## Create a Tailscale auth key
-
-1. Open the **Tailscale admin console**.
-2. Go to **Settings → Keys**.
-3. Click **Generate auth key**.
-4. Make it **Reusable** and **Ephemeral**, tag it (for example `tag:server`),
-   and copy the key string.
-5. On your local machine, export it so you can paste it securely when you join
-   the box to the tailnet:
-
-```bash
-export TS_AUTHKEY="tskey-auth-..."
-```
-
-## Join the tailnet
-
-The box itself must be a Tailscale node. After the first boot you will SSH to
-the reserved public IP and run:
-
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --authkey "$TS_AUTHKEY"
-```
-
-Once joined, the box is reachable on your tailnet. The deploy script and the
-players use that tailnet address, not the public IP.
+These match the `tenancy_ocid`, `compartment_ocid` and `tailscale_authkey`
+variables in `infra/variables.tf`. They have no defaults: an apply without them
+refuses to run rather than building a box nobody can reach.
 
 # First apply
-
-Run the infrastructure creation:
 
 ```bash
 make apply
@@ -107,47 +104,24 @@ When an attempt succeeds you will see:
 success: VM.Standard.A1.Flex 2 OCPU / 12 GB
 ```
 
-(or the fallback shape). That means the instance, reserved public IP, and
-security list exist in OCI.
-
-# Deploy
-
-Set the deploy target to the box's tailnet address and push the server files:
-
-```bash
-export DEPLOY_HOST="mc-box.<your-tailnet>.ts.net"
-export DEPLOY_USER="$(whoami)"
-make deploy
-```
-
-`make deploy` runs `scripts/deploy.sh`. It copies `server/` to
-`/opt/minecraft/paper` on the box, installs the systemd units to
-`/etc/systemd/system`, reloads systemd, and restarts `paper.service`.
-
-## How you know the deploy finished
-
-The last block of output is:
-
-```text
---- service state ---
-   Active: active (running)
-```
-
-If you see `Active: active (running)`, the deploy succeeded and the server is
-up. If the state is `failed`, read the logs before trying again.
+(or the fallback shape). That means the instance, the reserved public IP and the
+closed security list exist in OCI. The box boots, joins the tailnet and installs
+Java, Paper and the plugins on its own; give it about five minutes.
 
 # Public identity
 
-The box exposes its public IP through the OpenTofu output `public_ip`. Read it
-with `tofu output`:
+Two addresses exist, and only one of them is for people.
+
+The reserved public IP is for the OCI console side (serial console, boot
+diagnostics). Read it with:
 
 ```bash
 tofu -chdir=infra output -raw public_ip
 ```
 
-Use that IP only for the initial SSH session to install Tailscale. After the
-box joins the tailnet, its real identity for players and operators is the
-tailnet address:
+The tailnet name is the real identity for players and operators. Find it in the
+**Tailscale admin console → Machines** screen: the new node is `mc-box` and the
+DNS name next to it is the one to use:
 
 ```text
 mc-box.<your-tailnet>.ts.net
@@ -161,54 +135,88 @@ mc-box.<your-tailnet>.ts.net:25575
 
 The port `25575` matches `server-port` in `server/server.properties`.
 
-# Overnight Chunky pregeneration
+# Deploy
 
-Before the first player joins, pregenerate the world so the first session is
-not spent loading chunks. The box has the Chunky plugin installed.
-
-1. Open the server console or SSH to the box and run:
+The deploy target is the tailnet name from the previous step, and the login user
+is the Ubuntu image's own `ubuntu` user, which `scripts/deploy.sh` uses by
+default. In the shell you ran `make apply` from:
 
 ```bash
-make ssh
-sudo -u minecraft screen -S mc -r
+export DEPLOY_HOST="mc-box.<your-tailnet>.ts.net"
+make deploy
 ```
 
-Or attach to the running Paper console through any method that gives you the
-server prompt.
+`make deploy` runs `scripts/deploy.sh`: it checks the host answers, checks
+passwordless `sudo -n`, copies `server/` to `/opt/minecraft/paper`, installs the
+systemd units to `/etc/systemd/system`, reloads systemd and restarts
+`paper.service`.
 
-2. Set the world and radius, then start:
+## How you know the deploy finished
+
+The last block of output is:
+
+```text
+--- service state ---
+   Active: active (running)
+```
+
+If you see `Active: active (running)`, the deploy succeeded and the server is
+up. If the state is `failed`, read the logs before trying again.
+
+# The server console
+
+Every Paper command below is typed at the server console. One command opens it:
 
 ```bash
+export DEPLOY_HOST="mc-box.<your-tailnet>.ts.net"
+make console
+```
+
+`make console` attaches to the `mc` screen session the unit runs the server in.
+You get the server's own output and a `>` prompt where you type Paper commands.
+`Ctrl-a` then `d` detaches and leaves the server running.
+
+# Overnight Chunky pregeneration
+
+Before the first player joins, pregenerate the world so the first session is not
+spent loading chunks. The box has the Chunky plugin installed.
+
+1. Open the console with `make console`.
+2. Set the world and radius, then start, at the `>` prompt:
+
+```text
 chunky world hearth
 chunky radius 1000
 chunky start
 ```
 
-The radius is `1000` blocks. Pregenerating a 1000-block radius around spawn
-overnight keeps the first play session free of chunk-generation lag.
+The radius is `1000` blocks: a 2000×2000 block area around spawn, about 16k
+chunks. That covers everything four friends will reach for weeks, and it is the
+one job that must finish before a player wanders into raw, ungenerated terrain
+and drags the whole server down.
 
-3. Let it run overnight. Depending on CPU luck and capacity, this can take
-   several hours.
+3. Leave it running. A few hours on 2 OCPU is enough; you do not have to watch it.
+4. Check it without stopping it:
 
-4. Confirm completion with:
-
-```bash
-chunky cancel
+```text
+chunky progress
 ```
 
-If Chunky reports no active tasks, pregeneration is done.
+While it runs, this prints a line like `Task running for hearth. Processed: 3180
+chunks (20%), ETA: 3:12:40, Rate: 11 cps, ...`. When the job is done the console
+prints `Task finished for hearth. Processed: 15625 chunks (100%), Total time:
+...` and `chunky progress` no longer reports the task. That message is the proof;
+nothing else is needed.
+
+**Never type `chunky cancel` to check progress.** It deletes the task: if the job
+is still running you lose the remaining work and the first players get
+chunk-generation lag. Only use it to abort on purpose, and note that a cancelled
+task can only be resumed with `chunky continue`.
 
 # Whitelist
 
-The server accepts exactly four players. Add them one at a time from the
-server console or by SSHing to the box and running:
-
-```bash
-make ssh
-sudo -u minecraft tmux attach -t mc
-```
-
-At the Paper console, run for each friend:
+The server accepts exactly four players. In a console from `make console`, run
+one line per friend:
 
 ```text
 whitelist add Alice
@@ -217,53 +225,60 @@ whitelist add Carol
 whitelist add Dan
 ```
 
-Then enable the whitelist:
+Then turn the whitelist on and confirm the list:
 
 ```text
 whitelist on
-```
-
-Confirm the list:
-
-```text
 whitelist list
 ```
 
-You should see exactly four names. If `whitelist list` shows more or fewer,
-remove or add names until it shows four.
+`whitelist list` must show exactly four names. If it shows more or fewer, remove
+or add names until it shows four; `max-players=4` in `server/server.properties`
+is the backstop, not the plan.
 
 # Day-two operations
+
+Each command below is a single remote command; `make ssh` gives an interactive
+shell on the box if you prefer to run several at once.
 
 ## Check status
 
 ```bash
-make ssh
-systemctl status paper.service
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl status paper.service
 ```
 
 ## Follow logs
 
 ```bash
-make ssh
-sudo journalctl -u paper.service -f
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo journalctl -u paper.service -f
+```
+
+## Start the server
+
+```bash
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl start paper.service
+```
+
+## Stop the server
+
+```bash
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl stop paper.service
 ```
 
 ## Restart the server
 
 ```bash
-make ssh
-sudo systemctl restart paper.service
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl restart paper.service
 ```
+
+A stop closes the console session; `make console` opens a fresh one after the
+next start or restart.
 
 ## Push a config change
 
 1. Edit the file you want to change under `server/` (for example
    `server/server.properties`).
-2. Run:
-
-```bash
-make deploy
-```
+2. Run `make deploy`.
 
 The deploy copies the changed files, reloads systemd, and restarts the service.
 
@@ -275,14 +290,18 @@ risks are accepted, not solved.
 ## No automated backups
 
 There are no automated backups. Before you bump the Paper version or change a
-plugin pin, manually copy the world:
+plugin pin, copy the world by hand, with the server stopped: copying a running
+world gives you a torn snapshot that may not open.
 
 ```bash
-cp -r world world.bak
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl stop paper.service
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo cp -r /opt/minecraft/paper/hearth /opt/minecraft/paper/hearth.bak
+ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl start paper.service
 ```
 
-That is the only backup mechanism. If the world is corrupted and you did not
-make a manual copy, it is gone.
+The world is `hearth` (`level-name` in `server/server.properties`) under
+`/opt/minecraft/paper`. That copy is the only backup mechanism; if the world is
+corrupted and you did not make one, it is gone.
 
 ## Idle-reclamation guard
 
@@ -293,7 +312,6 @@ being idle. The unit runs:
 ```bash
 nice -n 19 python3 -c "while True: pass"
 ```
-
 with `Restart=always`. Do not disable this unit. If you do, OCI may terminate
 or reclaim the idle instance.
 
@@ -305,9 +323,9 @@ recreating them.
 
 # Documented exit
 
-The plan above is intended to cost $0 forever while OCI Always Free capacity
-is available. If that stops being true, the documented exit is a paid Vultr VM
-in São Paulo.
+The plan above is intended to cost $0 forever while OCI Always Free capacity is
+available. If that stops being true, the documented exit is a paid Vultr VM in
+São Paulo.
 
 ## Trigger
 
@@ -326,7 +344,8 @@ at the time of writing. Check Vultr's current pricing before deciding.
 ## Which steps would change
 
 - **Prerequisites:** you create a Vultr API key instead of an OCI API key, and
-  you point Terraform at the Vultr provider instead of OCI.
+  you point Terraform at the Vultr provider instead of OCI. The Tailscale auth
+  key and the Access controls rule stay exactly as they are.
 - **First apply:** there is no capacity-retry loop; Vultr usually has stock.
   You run `tofu apply` directly or use Vultr's console.
 - **Public identity:** Vultr assigns a public IP; Tailscale remains the
@@ -335,5 +354,5 @@ at the time of writing. Check Vultr's current pricing before deciding.
   console, choose the instance, click **Resize**, pick a larger plan, and
   reboot. The world files stay in place.
 - **Accepted risks:** the same risks apply; Vultr does not add automated
-  backups unless you buy them, so `cp -r world world.bak` remains the only
-  backup.
+  backups unless you buy them, so the stop-copy-start routine above remains the
+  only backup.

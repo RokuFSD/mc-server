@@ -1,6 +1,7 @@
 #cloud-config
-# First-boot configuration for the Minecraft server.
-# Produces a ready Java box with no human in the loop.
+# First-boot configuration for the Minecraft server: a ready Java box that
+# joins the tailnet and needs no human until it is playable.
+#
 # Every write_files entry below is a byte-identical copy of a file in server/:
 # the assertion suite compares them, so the box cannot boot a different config
 # than the one in the repository.
@@ -31,7 +32,9 @@ write_files:
       Group=minecraft
       WorkingDirectory=/opt/minecraft/paper
       EnvironmentFile=/opt/minecraft/paper/aikar-flags.txt
-      ExecStart=/usr/bin/java $JAVA_OPTS -jar paper-server.jar nogui
+      # screen holds the server's stdin open, so `make console` can attach and type
+      # Paper commands; without it a systemd-run server has no console at all.
+      ExecStart=/usr/bin/screen -DmS mc /usr/bin/java $JAVA_OPTS -jar paper-server.jar nogui
       Restart=always
       RestartSec=10
       TimeoutStopSec=90
@@ -57,20 +60,17 @@ write_files:
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # JVM flags for the Paper server, consumed as a systemd EnvironmentFile (MC-7).
-      # Aikar's 4 GB set (https://mcflags.emc.gs), verbatim: the assertion suite
-      # requires each flag exactly once and rejects unknown flags.
+      # Aikar's 4 GB set (https://mcflags.emc.gs); the assertion suite rejects any change.
       # One quoted assignment: paper.service expands $JAVA_OPTS into one argument per
       # flag, while ${JAVA_OPTS} would hand Java the whole string as a single option.
-      # Do not increase the heap; larger heaps make GC pauses longer, not capacity higher.
+      # Do not raise the heap; larger heaps make GC pauses longer, not capacity higher.
 
       JAVA_OPTS="-Xms4G -Xmx4G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1 -Dusing.aikars.flags=https://mcflags.emc.gs -Daikars.new.flags=true"
   - path: /opt/minecraft/paper/server.properties
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # Game contract for MC-6: four-friend Paper server.
-      # Deliberate settings; no generated admin fields or secrets in this file.
+      # Four-friend game contract; no generated admin fields or secrets in this file.
 
       server-port=25575
       max-players=4
@@ -85,8 +85,7 @@ write_files:
     owner: minecraft:minecraft
     permissions: "0644"
     content: |
-      # Minecraft End User License Agreement acceptance (MC-6).
-      # This box is set up for unattended first start; eula=true records the decision.
+      # Accepting the Minecraft EULA is a decision this box makes once, unattended.
       eula=true
   - path: /opt/minecraft/paper/paper.json
     owner: minecraft:minecraft
@@ -140,6 +139,27 @@ write_files:
 runcmd:
   - |
     set -e
+    # The tailnet is the only way in: no SSH key, no ingress rule. Join it first,
+    # from the auth key OCI instance metadata carries in from TF_VAR_tailscale_authkey.
+    python3 - <<'PY'
+    import json, pathlib, urllib.request
+    request = urllib.request.Request(
+        "http://169.254.169.254/opc/v2/instance/metadata/",
+        headers={"Authorization": "Bearer Oracle"},
+    )
+    metadata = json.loads(urllib.request.urlopen(request, timeout=10).read())
+    pathlib.Path("/run/mc-tailscale-authkey").write_text(metadata["tailscale_authkey"])
+    pathlib.Path("/run/mc-tailscale-hostname").write_text(metadata["tailscale_hostname"])
+    PY
+    chmod 600 /run/mc-tailscale-authkey
+    curl -fsSL https://tailscale.com/install.sh | sh
+    # Logins are authenticated by tailnet identity, so no key is installed on
+    # the box at all; the operator logs in as the image's ubuntu user.
+    tailscale up --authkey "$(cat /run/mc-tailscale-authkey)" --ssh \
+      --hostname "$(cat /run/mc-tailscale-hostname)"
+    rm -f /run/mc-tailscale-authkey
+  - |
+    set -e
     install -d -m 755 /etc/apt/keyrings
     python3 - <<'PY'
     import urllib.request
@@ -152,7 +172,7 @@ runcmd:
     . /etc/os-release
     echo "deb [signed-by=/etc/apt/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb $VERSION_CODENAME main" > /etc/apt/sources.list.d/adoptium.list
     apt-get update
-    apt-get install -y temurin-25-jdk
+    apt-get install -y temurin-25-jdk screen
     JAVA_VERSION=$(java -version 2>&1 | awk -F '"' '/version/ {print $2}' | cut -d. -f1)
     if [ "$JAVA_VERSION" != "25" ]; then
       echo "Bootstrap abort: java -version reports $JAVA_VERSION, expected 25" >&2

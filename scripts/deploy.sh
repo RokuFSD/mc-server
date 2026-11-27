@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Push server/ to the box over the tailnet and restart the service.
-# `scripts/deploy.sh ssh` only opens a shell; it never deploys.
+# `scripts/deploy.sh ssh` opens a shell and `scripts/deploy.sh console` attaches
+# to the Paper console; neither deploys anything.
 # Needs a reachable host and passwordless sudo for rsync + systemctl.
 set -euo pipefail
 
 DEPLOY_HOST="${DEPLOY_HOST:-}"
-: "${DEPLOY_USER:=$(whoami)}"
+: "${DEPLOY_USER:=ubuntu}"
 : "${SERVICE:=paper.service}"
 : "${DRY_RUN:=0}"
 UNIT_DIR="/etc/systemd/system"
@@ -30,6 +31,13 @@ TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
 # Shell access, kept apart from the deploy path.
 if [ "${1:-}" = "ssh" ]; then
     exec ssh -t "${TARGET}"
+fi
+
+# The unit runs Paper inside screen session "mc"; attach to it to type commands
+# such as `chunky start` or `whitelist add`. The session is detached, so -r;
+# add -x if a second window is already attached.
+if [ "${1:-}" = "console" ]; then
+    exec ssh -t "${TARGET}" sudo -u minecraft screen -r mc
 fi
 
 # rsync runs as root on the box: the working directory belongs to the locked

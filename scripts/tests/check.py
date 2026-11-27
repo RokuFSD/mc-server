@@ -447,7 +447,9 @@ def check_infra():
     for p in tracked_files:
         if p.resolve() == test_file:
             continue
-        if any(part == ".workflow" for part in p.parts):
+        if any(part in (".workflow", "docs") for part in p.parts):
+            # docs/ is prose: it has to name the OCI config fields the operator
+            # copies by hand. Only code, config and units carry secret material.
             continue
         try:
             text = p.read_text(errors="ignore")
@@ -977,6 +979,12 @@ def check_bootstrap():
                        f"java -version reporting {fake} must exit {expected}, "
                        f"got {result.returncode}: {result.stderr.strip()[:120]}")
 
+    # Reachability: no SSH key and no ingress rule, so the box must join the
+    # tailnet itself on first boot and accept logins by identity.
+    expect("server/cloud-init.yaml",
+           re.search(r"tailscale up --authkey[^\n]*--ssh", runcmd_text) is not None,
+           "must join the tailnet with Tailscale SSH enabled: there is no key and no open port")
+
     # Memory-parking JVM flag.
     expect("server/cloud-init.yaml",
            "-XX:+AlwaysPreTouch" in text,
@@ -996,6 +1004,9 @@ def check_bootstrap_wiring():
         expect("infra/main.tf",
                re.search(r'user_data\s*=\s*base64encode\(file\(', text) is not None,
                "user_data must be base64-encoded")
+        expect("infra/main.tf",
+               re.search(r"tailscale_authkey\s*=\s*var\.tailscale_authkey", text) is not None,
+               "instance metadata must carry var.tailscale_authkey for the first-boot join")
 
     mf = makefile_text()
     expect("Makefile", mf is not None, "Makefile must exist")
@@ -1610,6 +1621,10 @@ def check_units_lint():
         "server/idle-guard.service": _parse_ini_sections(idle_guard_service_path.read_text()),
     }
 
+    # Binaries the base image need not ship: first boot must install the package.
+    # They are exempt from the "created by the bootstrap" path scan below.
+    package_binaries = {"/usr/bin/screen": "screen"}
+
     for file_name, parsed in sections.items():
         for section_name, directives in parsed.items():
             if section_name not in allowed_directives:
@@ -1622,14 +1637,26 @@ def check_units_lint():
                        f"directive {key} is not a known systemd directive in [{section_name}]")
 
     # Let systemd judge what the allowlist cannot (bad values, bad expansions).
+    # "Command X is not executable" only says this machine lacks the binary; the
+    # box-level answer is the bootstrap, so those lines are checked there instead.
     if shutil.which("systemd-analyze"):
         result = subprocess.run(
             ["systemd-analyze", "verify", *sections],
             capture_output=True, text=True, timeout=120,
         )
-        expect("server/", result.returncode == 0,
+        missing = re.findall(
+            r"^(\S+\.service): Command (\S+) is not executable", result.stderr, re.M)
+        unexpected = [binary for _, binary in missing if binary not in package_binaries]
+        expect("server/", not unexpected,
+               f"units run binaries the base image may not ship: {unexpected}")
+        other = "\n".join(
+            line for line in result.stderr.splitlines()
+            if line.strip() and "is not executable" not in line
+        )
+        expect("server/",
+               result.returncode == 0 or bool(missing),
                f"systemd-analyze verify rejected the units: "
-               f"{(result.stderr or result.stdout).strip()[:300]}")
+               f"{(other or result.stdout).strip()[:300]}")
     # Every absolute path referenced by either unit must be created by the bootstrap.
     text = cloud_init_path.read_text()
     try:
@@ -1646,6 +1673,11 @@ def check_units_lint():
     write_files = doc.get("write_files", [])
     runcmd = doc.get("runcmd", [])
     runcmd_text = "\n".join(str(cmd) for cmd in runcmd)
+
+    for binary, package in package_binaries.items():
+        expect("server/cloud-init.yaml",
+               re.search(rf"apt-get install -y[^\n]*\b{re.escape(package)}\b", runcmd_text) is not None,
+               f"first boot must install {package}: the units run {binary}")
 
     bootstrap_paths = set()
     for entry in write_files:
@@ -1715,7 +1747,7 @@ def check_units_lint():
                         "/usr/bin/env", "/bin/true", "/usr/bin/true",
                         "/usr/bin/python3", "/bin/python3",
                         "/dev/null", "/dev/zero", "/dev/urandom",
-                    } or path.endswith(".target"):
+                    } | set(package_binaries) or path.endswith(".target"):
                         continue
                     expect(file_name,
                            path in bootstrap_paths,
@@ -1948,6 +1980,20 @@ def check_deploy_run():
         expect("Makefile [ssh]",
                not any(line.startswith("rsync") for line in calls_made),
                f"make ssh must not copy or restart anything, got {calls_made}")
+
+        # `make console` is the only way to type Paper commands: it must land in
+        # the screen session the unit starts the server in, and deploy nothing.
+        result, output, calls_made = run(["make", "console"])
+        expect("Makefile [console]",
+               result.returncode == 0,
+               f"make console must exit 0 against a healthy host, got {result.returncode}: {output[:200]!r}")
+        expect("Makefile [console]",
+               any(line.startswith("ssh") and "screen -r mc" in line
+                   for line in calls_made),
+               f"make console must attach to the unit's screen session, got {calls_made}")
+        expect("Makefile [console]",
+               not any(line.startswith("rsync") for line in calls_made),
+               f"make console must not copy or restart anything, got {calls_made}")
 
 
 @group("deploy-guards")
@@ -2198,6 +2244,16 @@ def check_retry_limits():
                        f"must never request an x86 shape, got {call!r}")
 
 
+def runbook_section(text, heading):
+    """Return *text* from *heading* up to the next top-level heading."""
+    start = text.find(heading)
+    if start < 0:
+        return ""
+    rest = text[start + len(heading):]
+    end = rest.find("\n# ")
+    return rest if end < 0 else rest[:end]
+
+
 @group("docs")
 def check_docs():
     """Verify the operator runbook exists and covers the full contract."""
@@ -2207,11 +2263,13 @@ def check_docs():
         return
 
     text = runbook.read_text()
+    # Identity before deploy: `make deploy` needs the tailnet name the identity
+    # step discovers, so documenting the deploy first documents a failing step.
     required_headings = [
         "# Prerequisites",
         "# First apply",
-        "# Deploy",
         "# Public identity",
+        "# Deploy",
         "# Overnight Chunky pregeneration",
         "# Whitelist",
         "# Day-two operations",
@@ -2233,24 +2291,77 @@ def check_docs():
         ("API keys", "must name the API keys screen"),
         ("Tailscale admin console", "must name the Tailscale admin console"),
         ("Generate auth key", "must name the auth-key screen"),
+        ("Access controls", "must name the screen that allows Tailscale SSH"),
         ("tailnet", "must mention joining the tailnet"),
         ("make apply", "must name the make apply command"),
         ("Out of host capacity", "must quote the capacity-retry message"),
-        ("make deploy", "must name the make deploy command"),
-        ("tofu output", "must name the tofu output command"),
+        ("tofu -chdir=infra output", "must name the tofu output command"),
         ("public_ip", "must cite the public_ip output"),
+        ("make deploy", "must name the make deploy command"),
+        ("make console", "must name the command that opens the server console"),
         ("Chunky", "must mention Chunky pregeneration"),
-        ("whitelist", "must mention the whitelist"),
+        ("chunky progress", "must check progress with chunky progress"),
+        ("whitelist add", "must name the command that adds a player"),
         ("four", "must mention the four players"),
         ("journalctl", "must name journalctl for logs"),
-        ("systemctl restart", "must name systemctl restart"),
-        ("cp -r world world.bak", "must document the manual backup command"),
+        ("systemctl status paper.service", "must name how to check status"),
+        ("systemctl start paper.service", "must name systemctl start"),
+        ("systemctl stop paper.service", "must name systemctl stop"),
+        ("systemctl restart paper.service", "must name systemctl restart"),
         ("no automated backups", "must state there are no automated backups"),
         ("idle-reclamation", "must name the idle-reclamation guard"),
         ("Vultr São Paulo", "must name the Vultr São Paulo exit"),
     ]
     for needle, message in checks:
         expect("docs/RUNBOOK.md", needle in text, message)
+
+    # Pregeneration is checked with progress, never with the command that
+    # deletes the task: `chunky cancel` would throw away an unfinished job.
+    pregen = runbook_section(text, "# Overnight Chunky pregeneration")
+    progress_at = pregen.find("chunky progress")
+    cancel_at = pregen.find("chunky cancel")
+    expect("docs/RUNBOOK.md [pregeneration]",
+           progress_at >= 0,
+           "must check pregeneration with chunky progress")
+    expect("docs/RUNBOOK.md [pregeneration]",
+           cancel_at < 0 or (progress_at < cancel_at and "deletes" in pregen[cancel_at:]),
+           "must not use chunky cancel as a completion check: it deletes the task")
+
+    # The backup must stop the service, copy the world by absolute path, and
+    # start it again: a live copy is a torn snapshot, and `world` is not a path.
+    backup = runbook_section(text, "## No automated backups")
+    stop_at = backup.find("systemctl stop paper.service")
+    copy_at = backup.find("/opt/minecraft/paper/hearth")
+    start_at = backup.find("systemctl start paper.service")
+    expect("docs/RUNBOOK.md [backup]",
+           0 <= stop_at < copy_at,
+           "must stop paper.service before copying /opt/minecraft/paper/hearth")
+    expect("docs/RUNBOOK.md [backup]",
+           copy_at >= 0 and start_at > copy_at,
+           "must start paper.service again after copying the world")
+    properties = Path("server/server.properties")
+    level_name = ""
+    if properties.exists():
+        match = re.search(r"^level-name=(\S+)", properties.read_text(), re.M)
+        level_name = match.group(1) if match else ""
+    expect("docs/RUNBOOK.md [backup]",
+           bool(level_name) and f"/opt/minecraft/paper/{level_name}" in backup,
+           f"must copy the world the server actually uses (level-name={level_name!r})")
+
+    # The console the runbook tells the operator to open must be the one the
+    # unit actually starts the server in.
+    unit = Path("server/paper.service")
+    deploy_script = Path("scripts/deploy.sh")
+    if unit.exists() and deploy_script.exists():
+        unit_text = unit.read_text()
+        session = re.search(r"-DmS\s+(\w+)", unit_text)
+        expect("server/paper.service",
+               session is not None,
+               "ExecStart must run the server inside a named screen session")
+        if session:
+            expect("scripts/deploy.sh",
+                   f"screen -r {session.group(1)}" in deploy_script.read_text(),
+                   f"make console must attach to the {session.group(1)} screen session the unit starts")
 
 
 def main(argv=None):

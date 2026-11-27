@@ -27,9 +27,15 @@ variable "image_ocid" {
 }
 
 variable "instance_name" {
-  description = "Base name for the instance and its display name in the OCI console."
+  description = "Base name for the instance, its display name in the OCI console, and its tailnet hostname."
   type        = string
   default     = "mc-box"
+}
+
+variable "tailscale_authkey" {
+  description = "Tailscale auth key the box uses to join the tailnet on first boot, supplied as TF_VAR_tailscale_authkey. Also enables Tailscale SSH, so no SSH key or ingress rule is needed."
+  type        = string
+  sensitive   = true
 }
 
 variable "ocpus" {

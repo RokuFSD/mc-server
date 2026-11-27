@@ -38,6 +38,10 @@ ssh: ## SSH into the deployed host via scripts/deploy.sh
 	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot ssh" >&2; exit 1; fi
 	@scripts/deploy.sh ssh
 
+console: ## Attach to the Paper server console over the tailnet
+	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot open the console" >&2; exit 1; fi
+	@scripts/deploy.sh console
+
 destroy: ## Destroy OpenTofu-managed infrastructure
 	@if [ ! -d infra ]; then echo "infra/ module not present; cannot destroy" >&2; exit 1; fi
 	@tofu -chdir=infra destroy

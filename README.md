@@ -9,6 +9,9 @@ A persistent, restart-proof Paper server reachable from Buenos Aires at ~30 ms, 
 **$0/month**, where the box, its firewall, its boot software and the game config all come from this
 repository — `tofu apply` recreates it from nothing.
 
+Day-to-day operation is in **[docs/RUNBOOK.md](docs/RUNBOOK.md)**: first apply, deploy, server
+console, pregeneration, whitelist, and the documented exit.
+
 Constraints that shaped every decision:
 
 - **Price first.** 4 players, no revenue, so hosting is free tier or nothing.
@@ -49,8 +52,8 @@ Constraints that shaped every decision:
 ### Two Oracle traps, closed
 
 1. **Idle reclamation** (7 days with CPU p95 < 20% *and* network < 20% *and* memory < 20%) deletes the
-   instance. `-XX:+AlwaysPreTouch` parks memory at ~35%. A `nice -n 19 yes` burner keeps CPU high as a
-   second layer. Either one alone breaks the AND.
+   instance. `-XX:+AlwaysPreTouch` parks memory at ~35%. The `idle-guard.service` busy loop keeps CPU
+   high as a second layer. Either one alone breaks the AND.
 2. **"Out of host capacity"** in São Paulo. Retried by looping `tofu apply`; fallback to
    1 OCPU / 6 GB, which is still 50% more than Minecraft needs.
 
@@ -61,8 +64,8 @@ Constraints that shaped every decision:
 | **OpenTofu** | 1.13.x | Instance, network, firewall, reserved IP | Drop-in Terraform compatibility, MPL-2.0 (Terraform moved to BUSL) |
 | **terraform-provider-oci** | ~> 9.12 | OCI API | Official Oracle provider, current release |
 | **cloud-init** | built into Ubuntu image | First-boot bootstrap | No config-management daemon to install, audit or maintain |
-| `make` | system | `plan` / `apply` / `deploy` / `ssh` | One-liners, no task runner dependency |
-| `oci` CLI | current | Manual inspection, capacity retry | Official |
+| `make` | system | `plan` / `apply` / `deploy` / `ssh` / `console` | One-liners, no task runner dependency |
+| `oci` CLI | current | `oci setup config`, manual inspection | Official |
 | `rsync` + ssh | system | `make deploy`: push config + units and restart | Replaces Ansible for a single box; needs passwordless sudo on the box |
 | python3 + PyYAML | system | Runs `make check` | Parses the cloud-init document instead of regex-matching it |
 
@@ -87,9 +90,9 @@ environment.
 
 ```
 infra/     OpenTofu: provider, network + firewall, instance, cloud-init render
-server/    what runs on the box: server.properties, flags.env, systemd units, plugins list
-scripts/   deploy.sh (rsync + restart), capacity retry loop
-Makefile   plan | apply | deploy | ssh | destroy
+server/    what runs on the box: server.properties, aikar-flags.txt, systemd units, pins
+scripts/   deploy.sh (rsync + restart), apply-retry.sh (capacity loop)
+Makefile   plan | apply | deploy | ssh | console | destroy
 ```
 
 `infra/` owns the box. `server/` owns what runs on it; it is rendered into cloud-init on first boot
@@ -113,11 +116,14 @@ make deploy DEPLOY_HOST=mc-box.tailnet.ts.net
 Inputs:
 
 - `DEPLOY_HOST` (required): tailnet address of the box.
-- `DEPLOY_USER` (optional): ssh user; defaults to the current user.
+- `DEPLOY_USER` (optional): ssh user; defaults to `ubuntu`, the instance image's user.
 - `SERVICE` (optional): unit to restart; defaults to `paper.service`.
 - `DRY_RUN=1`: print the exact ssh and rsync commands without touching the remote host.
 
-`make ssh DEPLOY_HOST=...` opens a shell instead; the two paths never overlap.
+`make ssh DEPLOY_HOST=...` opens a shell instead, and `make console` attaches to the Paper console
+the unit runs inside `screen`; none of the three overlap. There is no SSH key and no open port: the
+box joins the tailnet on first boot (`TF_VAR_tailscale_authkey`), and Tailscale SSH authenticates
+tailnet members by identity.
 
 What a deploy does, in order: check the host answers, check it offers passwordless `sudo -n`,
 rsync the runtime files to the unit's own `WorkingDirectory` as `minecraft:minecraft`, rsync the
@@ -133,10 +139,3 @@ excludes `cloud-init.yaml`, which only the first boot consumes.
 - Public `25565`, DDoS protection, proxy (Velocity) — the tailnet is the perimeter.
 - Multi-node, autoscaling, monitoring stack.
 - Bedrock cross-play (Geyser) — add only if a friend asks.
-
-## Next steps
-
-1. `infra/`: provider + default VCN data sources, security list, A1 instance, reserved IP.
-2. `server/`: units and config files, rendered by `cloud-init.yaml`.
-3. `scripts/deploy.sh` + `Makefile`.
-4. First apply, run Chunky overnight, `/whitelist add` the four players.

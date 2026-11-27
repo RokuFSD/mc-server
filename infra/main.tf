@@ -93,6 +93,12 @@ resource "oci_core_instance" "mc" {
   }
 
   metadata = {
+    # The box joins the tailnet on first boot, so it is reachable as
+    # ubuntu@<tailscale_hostname>.<tailnet>.ts.net without an SSH key or an
+    # ingress rule. The key comes from the environment, never from the repo.
+    tailscale_authkey  = var.tailscale_authkey
+    tailscale_hostname = var.instance_name
+
     # OCI expects base64-encoded user_data; raw YAML is rejected or ignored.
     user_data = base64encode(file("${path.module}/../server/cloud-init.yaml"))
   }

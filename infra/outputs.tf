@@ -12,8 +12,3 @@ output "public_ip" {
   description = "Reserved public IP address of the instance."
   value       = oci_core_public_ip.mc.ip_address
 }
-
-output "public_ip_id" {
-  description = "OCID of the reserved public IP."
-  value       = oci_core_public_ip.mc.id
-}

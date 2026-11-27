@@ -13,3 +13,6 @@
 # ocpus = 2
 # memory_in_gbs = 12
 # boot_volume_size_in_gbs = 100
+
+# Required: the box joins the tailnet on first boot and is reachable only there.
+# tailscale_authkey = "tskey-auth-<placeholder>"

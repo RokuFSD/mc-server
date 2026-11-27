@@ -1,3 +1,2 @@
-# Minecraft End User License Agreement acceptance (MC-6).
-# This box is set up for unattended first start; eula=true records the decision.
+# Accepting the Minecraft EULA is a decision this box makes once, unattended.
 eula=true
