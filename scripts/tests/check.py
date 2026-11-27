@@ -436,6 +436,126 @@ def check_infra():
                 expect(str(p), False, f"must not contain forbidden term '{term}'")
 
 
+@group("network")
+def check_network():
+    """Verify the network layer uses discovered defaults and a closed perimeter."""
+    infra_dir = Path("infra")
+    if not infra_dir.is_dir():
+        expect("infra/", False, "infra/ directory must exist")
+        return
+
+    tf_files = list(infra_dir.rglob("*.tf"))
+    expect("infra/", len(tf_files) > 0, "infra/ must contain .tf files")
+
+    all_text = ""
+    for tf_file in tf_files:
+        try:
+            text = tf_file.read_text()
+        except (IsADirectoryError, UnicodeDecodeError):
+            continue
+        all_text += text + "\n"
+        for pattern in (r"ocid1\.vcn", r"ocid1\.subnet"):
+            expect(
+                str(tf_file),
+                re.search(pattern, text) is None,
+                f"must not contain a literal VCN/subnet OCID matching {pattern!r}",
+            )
+
+    blocks = top_level_blocks(all_text)
+    data_types = {labels[0] for btype, labels, body in blocks if btype == "data" and labels}
+    expect(
+        "infra/main.tf",
+        "oci_core_vcns" in data_types,
+        "must declare an oci_core_vcns data source to discover the default VCN",
+    )
+    expect(
+        "infra/main.tf",
+        "oci_core_subnets" in data_types,
+        "must declare an oci_core_subnets data source to discover the default subnet",
+    )
+
+    security_list_blocks = [
+        (labels[0], body)
+        for btype, labels, body in blocks
+        if btype == "resource" and labels and "security_list" in labels[0]
+    ]
+    expect(
+        "infra/main.tf",
+        len(security_list_blocks) > 0,
+        "must declare at least one security-list resource",
+    )
+
+    has_open_egress = False
+    for res_type, body in security_list_blocks:
+        # Parse nested ingress/egress rule blocks. A rule block is present if its
+        # header appears; we inspect the text between consecutive rule headers or
+        # the end of the parent block.
+        for rule_header in re.finditer(
+            r'(^|\n)\s*(ingress|egress)_security_rules\s*\{', body
+        ):
+            start = rule_header.end() - 1
+            depth = 0
+            end = start
+            for i in range(start, len(body)):
+                if body[i] == "{":
+                    depth += 1
+                elif body[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i
+                        break
+            rule_body = body[start + 1 : end]
+            direction = rule_header.group(2)
+            if direction == "ingress":
+                source_match = re.search(r'source\s*=\s*"([^"]+)"', rule_body)
+                if source_match:
+                    expect(
+                        "infra/main.tf",
+                        source_match.group(1) != "0.0.0.0/0",
+                        f"{res_type} ingress rule must not admit 0.0.0.0/0",
+                    )
+            else:
+                dest_match = re.search(r'destination\s*=\s*"([^"]+)"', rule_body)
+                if dest_match and dest_match.group(1) == "0.0.0.0/0":
+                    has_open_egress = True
+
+    expect(
+        "infra/main.tf",
+        has_open_egress,
+        "at least one security-list resource must allow egress to 0.0.0.0/0",
+    )
+
+    public_ip_blocks = [
+        body
+        for btype, labels, body in blocks
+        if btype == "resource" and labels and labels[0] == "oci_core_public_ip"
+    ]
+    expect(
+        "infra/main.tf",
+        len(public_ip_blocks) > 0,
+        "must declare an oci_core_public_ip resource",
+    )
+    if public_ip_blocks:
+        expect(
+            "infra/main.tf",
+            re.search(r'lifetime\s*=\s*"RESERVED"', public_ip_blocks[0]) is not None,
+            'oci_core_public_ip must have lifetime = "RESERVED"',
+        )
+
+    if public_ip_blocks:
+        public_ip_body = public_ip_blocks[0]
+        expect(
+            "infra/main.tf",
+            "private_ip_id" in public_ip_body,
+            "oci_core_public_ip must set private_ip_id to attach to the instance",
+        )
+        expect(
+            "infra/main.tf",
+            re.search(r'private_ip_id\s*=\s*[^\n]*data\.oci_core_private_ips', public_ip_body) is not None,
+            "private_ip_id must reference the primary private IP data source",
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Repository assertion suite with named groups.")

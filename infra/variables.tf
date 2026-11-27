@@ -20,11 +20,6 @@ variable "compartment_ocid" {
   type        = string
 }
 
-variable "subnet_ocid" {
-  description = "OCID of the subnet to attach the instance to."
-  type        = string
-}
-
 variable "source_image_ocid" {
   description = "OCID of the OS image used to boot the instance."
   type        = string

@@ -7,6 +7,40 @@ data "oci_identity_availability_domains" "ads" {
   compartment_id = var.tenancy_ocid
 }
 
+data "oci_core_vcns" "default" {
+  compartment_id = var.tenancy_ocid
+
+  filter {
+    name   = "is_default"
+    values = [true]
+  }
+}
+
+data "oci_core_subnets" "default" {
+  compartment_id = var.tenancy_ocid
+  vcn_id         = local.vcn_id
+
+  filter {
+    name   = "prohibit_public_ip_on_vnic"
+    values = [false]
+  }
+}
+
+locals {
+  vcn_id                   = data.oci_core_vcns.default.virtual_networks[0].id
+  subnet_id                = data.oci_core_subnets.default.subnets[0].id
+  default_security_list_id = data.oci_core_vcns.default.virtual_networks[0].default_security_list_id
+}
+
+resource "oci_core_default_security_list" "default" {
+  manage_default_resource_id = local.default_security_list_id
+
+  egress_security_rules {
+    protocol    = "all"
+    destination = "0.0.0.0/0"
+  }
+}
+
 resource "oci_core_instance" "mc" {
   compartment_id      = var.compartment_ocid
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
@@ -25,6 +59,26 @@ resource "oci_core_instance" "mc" {
   }
 
   create_vnic_details {
-    subnet_id = var.subnet_ocid
+    subnet_id = local.subnet_id
   }
+}
+
+data "oci_core_vnic_attachments" "mc" {
+  compartment_id = var.compartment_ocid
+  instance_id    = oci_core_instance.mc.id
+}
+
+data "oci_core_private_ips" "mc_primary" {
+  vnic_id = data.oci_core_vnic_attachments.mc.vnic_attachments[0].vnic_id
+
+  filter {
+    name   = "is_primary"
+    values = [true]
+  }
+}
+
+resource "oci_core_public_ip" "mc" {
+  compartment_id = var.tenancy_ocid
+  lifetime       = "RESERVED"
+  private_ip_id  = data.oci_core_private_ips.mc_primary.private_ips[0].id
 }

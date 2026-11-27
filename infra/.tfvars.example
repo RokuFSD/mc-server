@@ -7,7 +7,6 @@
 
 # tenancy_ocid = "ocid1.tenancy.oc1..<placeholder>"
 # compartment_ocid = "ocid1.compartment.oc1..<placeholder>"
-# subnet_ocid      = "ocid1.subnet.oc1..<placeholder>"
 # source_image_ocid = "ocid1.image.oc1..<placeholder>"
 
 # instance_name = "mc-box"
