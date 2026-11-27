@@ -305,9 +305,9 @@ def check_infra():
         expected_defaults = {
             "instance_name": "mc-box",
             "shape": "VM.Standard.A1.Flex",
-            "instance_ocpus": "4",
-            "instance_memory_in_gbs": "24",
-            "boot_volume_size_in_gbs": "200",
+            "instance_ocpus": "2",
+            "instance_memory_in_gbs": "12",
+            "boot_volume_size_in_gbs": "100",
         }
         for var_name, expected_default in expected_defaults.items():
             expect(

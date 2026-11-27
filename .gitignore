@@ -1,5 +1,5 @@
 # OpenTofu / Terraform
-**/.terraform*
+**/.terraform/
 *.tfstate
 *.tfstate.*
 .terraform.lock.hcl.bak

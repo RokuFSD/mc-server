@@ -6,13 +6,12 @@
 # config_file_profile = "DEFAULT"
 
 # tenancy_ocid = "ocid1.tenancy.oc1..<placeholder>"
-# user_ocid    = "ocid1.user.oc1..<placeholder>"
 # compartment_ocid = "ocid1.compartment.oc1..<placeholder>"
 # subnet_ocid      = "ocid1.subnet.oc1..<placeholder>"
 # source_image_ocid = "ocid1.image.oc1..<placeholder>"
 
 # instance_name = "mc-box"
 # shape = "VM.Standard.A1.Flex"
-# instance_ocpus = 4
-# instance_memory_in_gbs = 24
-# boot_volume_size_in_gbs = 200
+# instance_ocpus = 2
+# instance_memory_in_gbs = 12
+# boot_volume_size_in_gbs = 100

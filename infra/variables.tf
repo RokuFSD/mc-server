@@ -15,11 +15,6 @@ variable "tenancy_ocid" {
   type        = string
 }
 
-variable "user_ocid" {
-  description = "OCID of the OCI user that owns the API key in ~/.oci/config."
-  type        = string
-}
-
 variable "compartment_ocid" {
   description = "OCID of the compartment where the instance is created."
   type        = string
@@ -48,19 +43,19 @@ variable "shape" {
 }
 
 variable "instance_ocpus" {
-  description = "Number of OCPUs for the instance. Free tier allows up to 4."
+  description = "Number of OCPUs. Hard ceiling is 2: above it Oracle bills ~$7 per OCPU per month."
   type        = number
-  default     = 4
+  default     = 2
 }
 
 variable "instance_memory_in_gbs" {
-  description = "Memory in GB for the instance. Free tier allows up to 24 GB with 4 OCPUs."
+  description = "Memory in GB. Hard ceiling is 12; 4 players need a fraction of it."
   type        = number
-  default     = 24
+  default     = 12
 }
 
 variable "boot_volume_size_in_gbs" {
-  description = "Boot volume size in GB. Free tier allows up to 200 GB."
+  description = "Boot volume size in GB. 100 leaves room for worlds inside the 200 GB Free allowance."
   type        = number
-  default     = 200
+  default     = 100
 }
