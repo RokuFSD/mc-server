@@ -1,0 +1,18 @@
+# JVM flags for the Paper server (MC-6).
+# Pinned to a fixed 4 GB heap and Aikar's G1 tuning set.
+# Do not increase the heap; larger heaps make GC pauses longer, not capacity higher.
+
+-Xms4G
+-Xmx4G
+
+-XX:+UseG1GC
+-XX:+ParallelRefProcEnabled
+-XX:MaxGCPauseMillis=200
+-XX:+DisableExplicitGC
+-XX:+UnlockExperimentalVMOptions
+-XX:+AlwaysPreTouch
+-XX:G1NewSizePercent=30
+-XX:G1MaxNewSizePercent=40
+-XX:G1HeapRegionSize=8M
+-XX:G1ReservePercent=20
+-XX:G1HeapWastePercent=5

@@ -8,6 +8,7 @@ If no group names are given, all registered groups are run.
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -1006,6 +1007,174 @@ def check_bootstrap_wiring():
     expect("Makefile",
            re.search(r'python3\s+scripts/tests/check\.py\s+bootstrap', check_body) is not None,
            "make check must invoke python3 scripts/tests/check.py bootstrap")
+
+
+@group("gameconfig")
+def check_gameconfig():
+    """Verify the game contract files in server/."""
+    props_path = Path("server/server.properties")
+    flags_path = Path("server/aikar-flags.txt")
+    eula_path = Path("server/eula.txt")
+    ops_path = Path("server/ops.json")
+
+    expect("server/ops.json", not ops_path.exists(),
+           "ops.json must not be present; server admins should not be generated automatically")
+
+    if not props_path.exists():
+        expect("server/server.properties", False, "server.properties must exist")
+    else:
+        text = props_path.read_text()
+        props = {}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, value = line.split("=", 1)
+                props[key.strip()] = value.strip()
+
+        expect("server/server.properties",
+               props.get("view-distance") == "8",
+               "view-distance must be 8")
+        expect("server/server.properties",
+               props.get("max-players") == "4",
+               "max-players must be 4")
+        server_port = props.get("server-port")
+        expect("server/server.properties",
+               server_port is not None and server_port != "25565",
+               "server-port must be present and not the default 25565")
+        expect("server/server.properties",
+               bool(props.get("level-name")),
+               "level-name must be set explicitly")
+        expect("server/server.properties",
+               bool(props.get("difficulty")),
+               "difficulty must be set explicitly")
+        expect("server/server.properties",
+               props.get("enable-rcon") == "false",
+               "enable-rcon must be false")
+        expect("server/server.properties",
+               "rcon.password" not in props,
+               "rcon.password must not be set")
+        expect("server/server.properties",
+               props.get("level-seed", "") == "",
+               "level-seed must be unset/empty")
+
+    if not flags_path.exists():
+        expect("server/aikar-flags.txt", False, "aikar-flags.txt must exist")
+    else:
+        text = flags_path.read_text()
+        flags = [line.split("#", 1)[0].strip() for line in text.splitlines()]
+        flags = [f for f in flags if f]
+
+        xms = [f for f in flags if f.startswith("-Xms")]
+        xmx = [f for f in flags if f.startswith("-Xmx")]
+        expect("server/aikar-flags.txt",
+               len(xms) == 1 and xms[0] == "-Xms4G",
+               "must set exactly -Xms4G")
+        expect("server/aikar-flags.txt",
+               len(xmx) == 1 and xmx[0] == "-Xmx4G",
+               "must set exactly -Xmx4G")
+
+        aikar_flags = [
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:MaxGCPauseMillis=200",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:+DisableExplicitGC",
+        ]
+        for flag in aikar_flags:
+            expect("server/aikar-flags.txt",
+                   flag in flags,
+                   f"must include Aikar flag {flag}")
+
+        g1_prefixes = [
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:G1NewSizePercent=",
+            "-XX:G1MaxNewSizePercent=",
+            "-XX:G1HeapRegionSize=",
+            "-XX:G1ReservePercent=",
+            "-XX:G1HeapWastePercent=",
+        ]
+        for prefix in g1_prefixes:
+            expect("server/aikar-flags.txt",
+                   any(f.startswith(prefix) for f in flags),
+                   f"must include G1 tuning flag starting with {prefix}")
+
+    if not eula_path.exists():
+        expect("server/eula.txt", False, "eula.txt must exist")
+    else:
+        text = eula_path.read_text()
+        expect("server/eula.txt",
+               "eula=true" in text,
+               "eula must be true")
+
+
+@group("gameconfig-plugins")
+def check_gameconfig_plugins():
+    """Verify the pinned plugin list in server/plugins.json."""
+    plugins_path = Path("server/plugins.json")
+    if not plugins_path.exists():
+        expect("server/plugins.json", False, "plugins.json must exist")
+        return
+
+    try:
+        doc = json.loads(plugins_path.read_text())
+    except json.JSONDecodeError as exc:
+        expect("server/plugins.json", False, f"must be valid JSON: {exc}")
+        return
+
+    expect("server/plugins.json", isinstance(doc, dict), "plugins.json must be a JSON object")
+    if not isinstance(doc, dict):
+        return
+
+    expect("server/plugins.json",
+           doc.get("schema_version") is not None,
+           "must declare schema_version")
+    expect("server/plugins.json",
+           doc.get("platform") == "paper",
+           'platform must be "paper"')
+
+    plugins = doc.get("plugins", [])
+    expect("server/plugins.json", isinstance(plugins, list), "plugins must be an array")
+    if not isinstance(plugins, list):
+        return
+
+    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "spark"}
+    seen = set()
+    for entry in plugins:
+        if not isinstance(entry, dict):
+            expect("server/plugins.json", False, "each plugin entry must be an object")
+            continue
+        name = entry.get("name")
+        version = entry.get("version")
+        url = entry.get("url")
+        expect("server/plugins.json",
+               isinstance(name, str) and name,
+               "each plugin entry must have a non-empty name")
+        expect("server/plugins.json",
+               isinstance(version, str) and version,
+               "each plugin entry must have a non-empty pinned version")
+        expect("server/plugins.json",
+               isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
+               "each plugin entry must have an https URL ending in .jar")
+        if isinstance(name, str) and name:
+            seen.add(name)
+        if isinstance(url, str) and url and isinstance(version, str) and version:
+            expect("server/plugins.json",
+                   version in url,
+                   f"URL for {name} must contain its pinned version {version}")
+            for marker in ("latest", "lastSuccessful", "SNAPSHOT"):
+                expect("server/plugins.json",
+                       marker not in url,
+                       f"URL for {name} must not contain floating marker {marker!r}")
+            for token in ("linux-x64", "amd64", "windows", "darwin"):
+                expect("server/plugins.json",
+                       token not in url,
+                       f"URL for {name} must not contain architecture-specific token {token!r}")
+
+    expect("server/plugins.json",
+           seen == required_names,
+           f"plugin list must contain exactly {sorted(required_names)}, got {sorted(seen)}")
 
 
 def main(argv=None):

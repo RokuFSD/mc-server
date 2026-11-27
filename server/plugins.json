@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "platform": "paper",
+  "plugins": [
+    {
+      "name": "CoreProtect",
+      "version": "22.4",
+      "url": "https://github.com/PlayPro/CoreProtect/releases/download/v22.4/CoreProtect-22.4.jar"
+    },
+    {
+      "name": "LuckPerms",
+      "version": "5.4.145",
+      "url": "https://download.luckperms.net/1526/bukkit/loader/LuckPerms-Bukkit-5.4.145.jar"
+    },
+    {
+      "name": "EssentialsX",
+      "version": "2.21.0",
+      "url": "https://github.com/EssentialsX/Essentials/releases/download/2.21.0/EssentialsX-2.21.0.jar"
+    },
+    {
+      "name": "Chunky",
+      "version": "1.4.36",
+      "url": "https://github.com/pop4959/Chunky/releases/download/1.4.36/Chunky-1.4.36.jar"
+    },
+    {
+      "name": "spark",
+      "version": "1.10.119",
+      "url": "https://github.com/lucko/spark/releases/download/v1.10.119/spark-1.10.119-bukkit.jar"
+    }
+  ]
+}
