@@ -978,9 +978,10 @@ def check_spending_guards():
         "",
     )
     error_match = re.search(r'error_message\s*=\s*"([^"]+)"', boot_block)
+    message = error_match.group(1).lower() if error_match else ""
     expect(
         "variables.tf [boot_volume_size_in_gbs]",
-        error_match is not None and "bills" in error_match.group(1),
+        all(word in message for word in ("bills", "per gb", "200 gb")),
         "the boot-volume validation error message must state that above 200 GB "
         "Oracle bills per GB beyond the Always Free block-storage allowance",
     )
