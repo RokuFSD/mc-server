@@ -2499,6 +2499,13 @@ def check_payg():
     end = re.search(r"\n## |\n# ", rest)
     section = rest[: end.start()] if end else rest
 
+    # The upgrade is a prerequisite: the login steps must not offer an apply
+    # before it, or a reader following the steps in order skips it.
+    login_section = text[login_at:start] if login_at >= 0 else ""
+    expect("docs/RUNBOOK.md [payg]",
+           "make plan" in login_section and "make apply" not in login_section,
+           "the login steps must send the operator to make plan, not make apply: the PAYG upgrade comes first")
+
     # (1) The console upgrade to Pay-As-You-Go.
     expect("docs/RUNBOOK.md [payg]", "Pay-As-You-Go" in section,
            "must document upgrading the tenancy to Pay-As-You-Go")
@@ -2539,9 +2546,9 @@ def check_payg():
     # The allowance arithmetic that keeps this exact box at $0/month.
     for needle, message in (
         ("1,460", "must state the 2 OCPU continuous usage: 1,460 OCPU-hours"),
-        ("3,000", "must name the 3,000 free OCPU-hours ceiling (4 OCPU continuously)"),
+        ("1,500", "must name the 1,500 free OCPU-hours ceiling (2 OCPU continuously)"),
         ("8,760", "must state the 12 GB continuous usage: 8,760 GB-hours"),
-        ("18,000", "must name the 18,000 free GB-hours ceiling (24 GB continuously)"),
+        ("9,000", "must name the 9,000 free GB-hours ceiling (12 GB continuously)"),
         ("OCPU-hour", "must name the OCPU-hours unit"),
         ("GB-hour", "must name the GB-hours unit"),
         ("100 GB", "must name the 100 GB boot volume"),

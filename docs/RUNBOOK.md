@@ -38,9 +38,11 @@ variable defaults to. The CLI writes that profile, an ephemeral key pair and
 a security token to `~/.oci/config`, and `make login` finishes by verifying
 the session actually works. Nothing secret enters this repository.
 
-3. While the session is valid (up to 60 minutes), run `make plan` or
-`make apply`. When tofu reports an expired token, run `make login` again —
-that is the entire re-authentication ceremony.
+3. While the session is valid (up to 60 minutes), run `make plan`. The first
+real apply waits until after **The PAYG upgrade** below: the upgrade is the
+prerequisite that makes it win capacity on the first try. When tofu reports
+an expired token, run `make login` again — that is the entire re-authentication
+ceremony.
 
 ## The PAYG upgrade
 
@@ -109,10 +111,11 @@ and pick **Withdraw case**. If you never filed one, there is nothing to do.
 The honesty behind the $0 claim, per month, on the Pay-As-You-Go tenancy:
 
 - **Compute:** the box runs 2 OCPU continuously — 2 OCPU × 730 hours =
-  **1,460 of the 3,000 free OCPU-hours** (the allowance is 4 OCPU
-  continuously; this box uses about half).
-- **Memory:** 12 GB continuously — 12 GB × 730 hours = **8,760 of the 18,000
-  free GB-hours** (half of the 24 GB the allowance covers continuously).
+  **1,460 of the 1,500 free OCPU-hours**, nearly all of them: the allowance
+  is exactly 2 OCPU running continuously.
+- **Memory:** 12 GB continuously — 12 GB × 730 hours = **8,760 of the 9,000
+  free GB-hours**, nearly all of them, because the allowance covers exactly
+  12 GB running continuously.
 - **Block storage:** the **100 GB** boot volume sits inside the **200 GB
   free block-storage allowance**.
 
