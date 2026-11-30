@@ -2511,6 +2511,8 @@ def check_payg():
     # (2) The $1 budget on the root compartment: the only tripwire.
     expect("docs/RUNBOOK.md [payg]", "$1" in section,
            "must create a $1 per-month budget")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"monthly", section, re.I) is not None,
+           "the $1 budget must be set to a monthly processing period")
     expect("docs/RUNBOOK.md [payg]", re.search(r"root compartment", section, re.I) is not None,
            "the budget must be created on the root compartment")
     expect("docs/RUNBOOK.md [payg]", "50% actual" in section,
@@ -2519,8 +2521,12 @@ def check_payg():
            "the budget must have a 100% actual alert rule")
     expect("docs/RUNBOOK.md [payg]", "100% forecast" in section,
            "the budget must have a 100% forecast alert rule")
-    expect("docs/RUNBOOK.md [payg]", re.search(r"email", section, re.I) is not None,
-           "the alert rules must go to the operator's email")
+    expect("docs/RUNBOOK.md [payg]",
+           re.search(r"email address as the recipient", section, re.I) is not None,
+           "the alert rules must name the operator's email address as their recipient")
+    expect("docs/RUNBOOK.md [payg]",
+           len(re.findall(r"\d+% (?:actual|forecast)\b", section)) >= 3,
+           "must list all three alert rules, not just label them: 50% actual, 100% actual and 100% forecast")
     expect("docs/RUNBOOK.md [payg]", re.search(r"no hard spending cap", section, re.I) is not None,
            "must state plainly that OCI has no hard spending cap: budget alerts are email only")
 
@@ -2533,9 +2539,9 @@ def check_payg():
     # The allowance arithmetic that keeps this exact box at $0/month.
     for needle, message in (
         ("1,460", "must state the 2 OCPU continuous usage: 1,460 OCPU-hours"),
-        ("1,500", "must name the 1,500 free OCPU-hours ceiling"),
+        ("3,000", "must name the 3,000 free OCPU-hours ceiling (4 OCPU continuously)"),
         ("8,760", "must state the 12 GB continuous usage: 8,760 GB-hours"),
-        ("9,000", "must name the 9,000 free GB-hours ceiling"),
+        ("18,000", "must name the 18,000 free GB-hours ceiling (24 GB continuously)"),
         ("OCPU-hour", "must name the OCPU-hours unit"),
         ("GB-hour", "must name the GB-hours unit"),
         ("100 GB", "must name the 100 GB boot volume"),
@@ -2547,6 +2553,9 @@ def check_payg():
     # The one silent billing risk: an unattached reserved public IP.
     expect("docs/RUNBOOK.md [payg]", re.search(r"unattached", section, re.I) is not None,
            "must warn that an unattached reserved public IP bills by itself")
+    expect("docs/RUNBOOK.md [payg]",
+           re.search(r"unattached reserved public IP bills", section, re.I) is not None,
+           "the warning must say in one breath that an unattached reserved public IP bills")
     expect("docs/RUNBOOK.md [payg]", re.search(r"reserved public IP", section, re.I) is not None,
            "the warning must name the reserved public IP")
     expect("docs/RUNBOOK.md [payg]", re.search(r"destroy", section, re.I) is not None,

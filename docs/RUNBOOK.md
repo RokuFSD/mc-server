@@ -109,9 +109,10 @@ and pick **Withdraw case**. If you never filed one, there is nothing to do.
 The honesty behind the $0 claim, per month, on the Pay-As-You-Go tenancy:
 
 - **Compute:** the box runs 2 OCPU continuously — 2 OCPU × 730 hours =
-  **1,460 of the 1,500 free OCPU-hours**.
-- **Memory:** 12 GB continuously — 12 GB × 730 hours = **8,760 of the 9,000
-  free GB-hours**.
+  **1,460 of the 3,000 free OCPU-hours** (the allowance is 4 OCPU
+  continuously; this box uses about half).
+- **Memory:** 12 GB continuously — 12 GB × 730 hours = **8,760 of the 18,000
+  free GB-hours** (half of the 24 GB the allowance covers continuously).
 - **Block storage:** the **100 GB** boot volume sits inside the **200 GB
   free block-storage allowance**.
 
