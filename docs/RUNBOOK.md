@@ -12,23 +12,35 @@ only there, so the one-time Tailscale setup below is not optional.
 
 Do these once, outside the repository, on the machine that will run `make apply`.
 
-## Create the OCI API key
+## Log in to OCI with `make login`
 
-1. Open the OCI console and sign in.
-2. Go to **Identity → Users → your operator user → API keys**.
-3. Click **Add API key**, then **Generate API key pair**, and download the
-   private key. The **API keys** screen and the **Configuration file preview**
-   screen both show the key's fingerprint, which the next step asks for.
-4. Register the key with the OCI CLI, which writes `~/.oci/config`:
+The infrastructure is applied with a short-lived browser session, so no
+permanent API signing key is ever created in the OCI console or stored on
+this machine. The token the CLI writes expires within 60 minutes, and the
+provider renews it mid-run; an expired one just means logging in again.
+
+1. Install the OCI CLI once:
 
 ```bash
-oci setup config
+pipx install oci-cli
 ```
 
-Answer its prompts with your user OCID, tenancy OCID, region `sa-saopaulo-1`,
-the path to the downloaded private key, and that fingerprint. The result is a
-`DEFAULT` profile; the infrastructure reads it through the
-`config_file_profile` variable, and nothing secret enters this repository.
+2. Log in from the repository root:
+
+```bash
+make login
+```
+
+`oci session authenticate` prompts for a region — pick `sa-saopaulo-1` —
+opens a browser where you sign in with your console identity, then asks for
+a profile name: enter **`mc-session`**, the name the `config_file_profile`
+variable defaults to. The CLI writes that profile, an ephemeral key pair and
+a security token to `~/.oci/config`, and `make login` finishes by verifying
+the session actually works. Nothing secret enters this repository.
+
+3. While the session is valid (up to 60 minutes), run `make plan` or
+`make apply`. When tofu reports an expired token, run `make login` again —
+that is the entire re-authentication ceremony.
 
 ## Create the Tailscale auth key
 
@@ -36,13 +48,15 @@ The box joins your tailnet by itself on first boot, using this key.
 
 1. Open the **Tailscale admin console**.
 2. Go to **Settings → Keys** and click **Generate auth key**.
-3. Set **Reusable** off and **Ephemeral** off, give it a 1-day expiry, and
-   copy the `tskey-auth-...` value.
+3. Set **Reusable** off and **Ephemeral** off, give it the longest expiry
+   offered (up to 90 days), and copy the `tskey-auth-...` value.
 
 Reusable off because the key is single-use: it is also stored in the OpenTofu
 state, and a second box should need a second key. Ephemeral off because an
 ephemeral node is removed from the tailnet when it goes offline, and a stopped
-instance would then be unreachable for good.
+instance would then be unreachable for good. The long expiry matters because
+the capacity hunter may wait weeks before the box's first boot consumes the
+key; once used, it is dead weight and a rebuild wants a fresh one.
 
 ## Allow Tailscale SSH
 
@@ -58,19 +72,36 @@ Without the rule below the box answers nothing.
 ]
 ```
 
-## Export the required inputs
+## Fill in .env (once)
 
-In the same shell you will run `make` from:
+The Makefile loads a git-ignored `.env` at the repository root into every
+target, so tofu never prompts, `make apply` needs no shell preparation, and
+nothing secret can be committed. Copy the template and fill it in:
 
 ```bash
-export TF_VAR_tenancy_ocid="<your tenancy OCID>"
-export TF_VAR_compartment_ocid="<the compartment OCID where the instance lives>"
-export TF_VAR_tailscale_authkey="tskey-auth-..."
+cp .env.example .env
 ```
 
-These match the `tenancy_ocid`, `compartment_ocid` and `tailscale_authkey`
-variables in `infra/variables.tf`. They have no defaults: an apply without them
-refuses to run rather than building a box nobody can reach.
+The four lines it holds, and where each value comes from:
+
+- **`TF_VAR_tenancy_ocid`** — the profile `make login` wrote:
+  `grep tenancy ~/.oci/config`.
+- **`TF_VAR_tailscale_authkey`** — the key from the section above. It is
+  consumed only on the box's **first boot**; later applies ignore it, so it
+  only needs to be fresh when the instance is created from nothing.
+- **`TF_VAR_compartment_ocid`** — optional, leave commented out. The
+  instance then lands in the tenancy's **root compartment**, the same
+  folder the VCN and subnet are created in, so box and network stay
+  together. Set it to a named compartment's OCID (OCI console,
+  **Identity → Compartments**) only if you ever split the tenancy into
+  folders for permission boundaries.
+- **`DEPLOY_HOST`** — only known after the first apply names the box on the
+  tailnet. Fill it in afterwards; until it is set, `make deploy`, `make ssh`
+  and `make console` refuse to run, which is the intended guard.
+
+The first two match the `tenancy_ocid` and `tailscale_authkey` variables in
+`infra/variables.tf`, which have no defaults: an apply without them refuses
+to run rather than building a box nobody can reach.
 
 # First apply
 
@@ -86,13 +117,15 @@ capacity-retry loop.
 The script prints lines like:
 
 ```text
-attempt 1/6: VM.Standard.A1.Flex 2 OCPU / 12 GB
+attempt 1/6: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 0
 ```
 
 If Oracle reports **Out of host capacity**, the script waits up to 60 seconds
 and retries. It tries the full 2 OCPU / 12 GB shape for the first 3 attempts,
-then falls back to 1 OCPU / 6 GB for the remaining attempts. The whole loop has
-a 3600-second budget.
+then falls back to 1 OCPU / 6 GB for the remaining attempts. Capacity is
+tightest in the first availability domain, so it also rotates the AD on
+every attempt (AD 1 → AD 2 → AD 3): capacity is tracked per AD, and an empty
+one does not sink the hour. The whole loop has a 3600-second budget.
 
 **Do not cancel the command.** Leave the terminal open. The loop stops
 immediately on any non-capacity error (for example an authentication failure),
@@ -101,12 +134,65 @@ but capacity errors are expected and retried.
 When an attempt succeeds you will see:
 
 ```text
-success: VM.Standard.A1.Flex 2 OCPU / 12 GB
+success: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 1
 ```
 
-(or the fallback shape). That means the instance, the reserved public IP and the
-closed security list exist in OCI. The box boots, joins the tailnet and installs
+(or the fallback shape). The winning availability domain is then pinned in
+`infra/terraform.tfvars` — a git-ignored file the retry script writes — so
+later applies stay on the same AD instead of replacing the instance. That
+means the VCN, subnet, internet gateway,
+instance, reserved public IP and closed security list exist in OCI. The box
+boots, joins the tailnet and installs
 Java, Paper and the plugins on its own; give it about five minutes.
+
+The same apply also creates **`mc-box-hunter`**: an Always Free x86 micro
+that keeps hunting the ARM slot around the clock, because A1 slots open for
+minutes at a time and manual sessions lose them to other people's bots. The
+hunter authenticates as itself (instance principal), so no permanent
+credential exists anywhere, and it launches the real box with exactly the
+same image, subnet and first-boot cloud-init as the apply above. You will
+see `arming the capacity hunter` as the apply's first step: the hunter is
+created before the retry loop starts, because a full apply that fails on the
+ARM box would stop before tofu ever reached the hunter's resources. In a
+starved region even the free x86 micro can be out of capacity, so the arming
+step retries and rotates availability domains on its own before the ARM loop
+begins.
+
+If the capacity loop gives up (exit nonzero), nothing needs fixing: the
+network and the hunter are already built and recorded in state, and the
+hunter keeps making one launch attempt per minute, rotating availability
+domains and falling back to the small shape on its own. Leave it armed.
+Glance at the Tailscale **Machines** screen once a day, and do not run
+`make apply` again while no box exists — the hunter and a manual apply could
+both catch a slot and launch two half-size boxes. `make plan` is always safe.
+
+# When the hunter captures the box
+
+You know the hunt is over the moment `mc-box` appears on the Tailscale
+**Machines** screen: the box joins the tailnet on its first boot, exactly as
+a manual apply would have made it. Adopt the captured box into the
+repository's state with three commands:
+
+```bash
+# 1. Find the instance OCID: OCI console → Compute → Instances → mc-box.
+tofu -chdir=infra import oci_core_instance.mc ocid1.instance.oc1.....
+
+# 2. Reconcile: attaches the reserved public IP and, if the hunter captured
+#    the small shape, tries to grow the box to 2 OCPU / 12 GB in place.
+make apply
+
+# 3. Retire the hunter.
+tofu -chdir=infra destroy -target=oci_core_instance.hunter
+```
+
+Two honest notes:
+
+- Growing 1/6 to 2/12 is also capacity-checked. If step 2 reports
+  **Out of host capacity** again, nothing is broken: the box stays at the
+  small shape, is fully playable, and a later `make apply` grows it.
+- The hunter exits on its own once the box exists; destroying it is hygiene,
+  not necessity. The dynamic group and IAM policy it leaves behind are free
+  no-ops — add `-target`s for them if you want them gone too.
 
 # Public identity
 
@@ -139,10 +225,9 @@ The port `25575` matches `server-port` in `server/server.properties`.
 
 The deploy target is the tailnet name from the previous step, and the login user
 is the Ubuntu image's own `ubuntu` user, which `scripts/deploy.sh` uses by
-default. In the shell you ran `make apply` from:
+default. `DEPLOY_HOST` is in your `.env`, so:
 
 ```bash
-export DEPLOY_HOST="mc-box.<your-tailnet>.ts.net"
 make deploy
 ```
 
@@ -165,10 +250,10 @@ up. If the state is `failed`, read the logs before trying again.
 
 # The server console
 
-Every Paper command below is typed at the server console. One command opens it:
+Every Paper command below is typed at the server console. One command opens
+it (`DEPLOY_HOST` comes from your `.env`):
 
 ```bash
-export DEPLOY_HOST="mc-box.<your-tailnet>.ts.net"
 make console
 ```
 
@@ -343,7 +428,8 @@ at the time of writing. Check Vultr's current pricing before deciding.
 
 ## Which steps would change
 
-- **Prerequisites:** you create a Vultr API key instead of an OCI API key, and
+- **Prerequisites:** you create a Vultr API key instead of the OCI browser
+  login, and
   you point Terraform at the Vultr provider instead of OCI. The Tailscale auth
   key and the Access controls rule stay exactly as they are.
 - **First apply:** there is no capacity-retry loop; Vultr usually has stock.

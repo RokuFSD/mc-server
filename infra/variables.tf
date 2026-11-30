@@ -5,9 +5,9 @@ variable "region" {
 }
 
 variable "config_file_profile" {
-  description = "Profile name in the operator's ~/.oci/config file."
+  description = "Session profile in ~/.oci/config written by `make login` (oci session authenticate). Holds an ephemeral key and a token, not a permanent API key."
   type        = string
-  default     = "DEFAULT"
+  default     = "mc-session"
 }
 
 variable "tenancy_ocid" {
@@ -16,8 +16,15 @@ variable "tenancy_ocid" {
 }
 
 variable "compartment_ocid" {
-  description = "OCID of the compartment where the instance is created."
+  description = "OCID of the compartment where the instance is created. Empty means the tenancy's root compartment — the same place the default VCN lookup uses — so the box and its network always share one folder. Set it only if you ever create a named compartment."
   type        = string
+  default     = ""
+}
+
+variable "availability_domain_index" {
+  description = "Zero-based index into the region's availability domains. Capacity is tracked per AD, so scripts/apply-retry.sh rotates this across attempts; after a successful launch it pins the winner in infra/terraform.tfvars."
+  type        = number
+  default     = 0
 }
 
 variable "image_ocid" {

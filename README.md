@@ -31,6 +31,7 @@ Constraints that shaped every decision:
 | Boot volume | 100 GB (min 47) | 200 GB free allowance, room for worlds |
 | Public IP | Reserved | Survives stop/start and resize |
 | Access | **Tailscale only**, no public port | No scanners, no DDoS, no whitelist babysitting |
+| Capacity | **Hunter**: free `VM.Standard.E2.1.Micro` retries the launch 24/7 with instance-principal auth | A1 slots open for minutes and are sniped by bots; awake-only retries lose |
 | Hard limits | never exceed 2 OCPU / 12 GB, never change region | Above that Oracle bills ~$7/OCPU/mo |
 | Exit | Vultr São Paulo ~$30/mo, in-place resize | Cheaper than Oracle PAYG (~$55/mo for 4/24) |
 | Monthly cost | **$0** | |
@@ -81,18 +82,20 @@ is advisory, the running server is the proof.
 
 **Deliberately not used:** Ansible (a one-host setup does not earn an inventory and a playbook),
 Docker (another layer to debug for one process), Kubernetes (obviously), Sops/Vault (no secrets are
-committed — the OCI API key never enters the repo).
+committed — and there is no permanent OCI credential to store: `make login` mints a short-lived
+browser-session token).
 
-Secrets live outside the repo: `~/.oci/config` for the provider, `TF_VAR_tailscale_authkey` in the
-environment.
+Secrets never enter the repo: the session profile `make login` writes to `~/.oci/config` is
+ephemeral and expires within the hour; the static inputs (OCIDs, Tailscale key, deploy host) live
+in a git-ignored `.env` copied from `.env.example`, which the Makefile loads into every target.
 
 ## Layout
 
 ```
-infra/     OpenTofu: provider, network + firewall, instance, cloud-init render
+infra/     OpenTofu: provider, network + firewall, instance, capacity hunter, cloud-init render
 server/    what runs on the box: server.properties, aikar-flags.txt, systemd units, pins
 scripts/   deploy.sh (rsync + restart), apply-retry.sh (capacity loop)
-Makefile   plan | apply | deploy | ssh | console | destroy
+Makefile   login | plan | apply | deploy | ssh | console | destroy
 ```
 
 `infra/` owns the box. `server/` owns what runs on it; it is rendered into cloud-init on first boot
@@ -102,7 +105,11 @@ and pushed with `scripts/deploy.sh` afterwards. Same files in both paths, so no 
 
 - `make plan` initialises the module with `tofu init` and shows the plan.
 - Authentication uses the operator's `~/.oci/config`; no API credentials are committed.
-- Secrets are supplied as environment variables such as `TF_VAR_tailscale_authkey`.
+- Static inputs (`TF_VAR_tenancy_ocid`, `TF_VAR_tailscale_authkey`, optional
+  `TF_VAR_compartment_ocid`, `DEPLOY_HOST`) live in a git-ignored `.env` loaded by the Makefile,
+  so no target prompts or needs shell exports.
+- A free x86 micro (`mc-box-hunter`) launches the ARM box the moment capacity appears,
+  authenticated as an instance principal; the runbook documents the import of the captured box.
 - The default region is `sa-saopaulo-1`; use `sa-vinhedo-1` as the fallback if São Paulo is out of capacity.
 
 ## Deploying configuration changes

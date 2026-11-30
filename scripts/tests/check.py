@@ -29,7 +29,7 @@ except ModuleNotFoundError:
 FAILURES = []
 GROUPS = {}
 
-REQUIRED_TARGETS = ["plan", "apply", "deploy", "ssh", "destroy", "check"]
+REQUIRED_TARGETS = ["plan", "apply", "deploy", "ssh", "destroy", "check", "login"]
 
 
 def expect(file, condition, message):
@@ -132,6 +132,8 @@ def check_skeleton_steps():
         return
 
     expect("Makefile", ".PHONY" in mf, "Makefile must declare .PHONY")
+    expect("Makefile", "-include .env" in mf,
+           "Makefile must load the git-ignored .env operator input file")
     check_body = target_body(mf, "check")
     expect("Makefile", check_body, "Makefile must define a check target")
     if not check_body:
@@ -207,6 +209,11 @@ def check_skeleton_targets():
                    f"{target} must reference scripts/deploy.sh")
             expect(f"Makefile [{target}]", "-x scripts/deploy.sh" in body or "exit 1" in body,
                    f"{target} must guard against a missing scripts/deploy.sh")
+        if target == "login":
+            expect("Makefile [login]", "oci session authenticate" in body,
+                   "login must run `oci session authenticate` for short-lived tokens")
+            expect("Makefile [login]", "mc-session" in body,
+                   "login must use the mc-session profile that config_file_profile defaults to")
 
     # `make help` must mention every promised target.
     help_result = subprocess.run(
@@ -321,6 +328,9 @@ def check_infra():
 
         expected_defaults = {
             "instance_name": "mc-box",
+            "availability_domain_index": "0",
+            "config_file_profile": "mc-session",
+            "compartment_ocid": "",
             "ocpus": "2",
             "memory_in_gbs": "12",
             "boot_volume_size_in_gbs": "100",
@@ -353,6 +363,12 @@ def check_infra():
                 "main.tf [provider]",
                 "config_file_profile" in provider_body,
                 "provider must read config_file_profile from a variable",
+            )
+            expect(
+                "main.tf [provider]",
+                re.search(r'auth\s*=\s*"SecurityToken"', provider_body) is not None,
+                'provider must set auth = "SecurityToken": operators log in with a\n'
+                "short-lived browser session, never a permanent API key",
             )
             expect(
                 "main.tf [provider]",
@@ -462,7 +478,7 @@ def check_infra():
 
 @group("network")
 def check_network():
-    """Verify the network layer uses discovered defaults and a closed perimeter."""
+    """Verify the network layer is created from nothing and keeps a closed perimeter."""
     infra_dir = Path("infra")
     if not infra_dir.is_dir():
         expect("infra/", False, "infra/ directory must exist")
@@ -487,21 +503,38 @@ def check_network():
 
     blocks = top_level_blocks(all_text)
     data_types = {labels[0] for btype, labels, body in blocks if btype == "data" and labels}
+    resource_types = {labels[0] for btype, labels, body in blocks if btype == "resource" and labels}
     expect(
         "infra/main.tf",
-        "oci_core_vcns" in data_types,
-        "must declare an oci_core_vcns data source to discover the default VCN",
+        "oci_core_vcns" not in data_types,
+        "must not discover a default VCN: OCI creates none, and VCNs carry no is_default flag",
     )
     expect(
         "infra/main.tf",
-        "oci_core_subnets" in data_types,
-        "must declare an oci_core_subnets data source to discover the default subnet",
+        "oci_core_vcn" in resource_types,
+        "must create the VCN as a resource",
     )
-
     expect(
         "infra/main.tf",
-        len(re.findall(r'name\s*=\s*"is_default"', all_text)) >= 2,
-        "both the VCN and the subnet data source must filter on is_default",
+        "oci_core_subnet" in resource_types,
+        "must create the subnet as a resource",
+    )
+    expect(
+        "infra/main.tf",
+        "oci_core_internet_gateway" in resource_types,
+        "must create an internet gateway so the box can egress",
+    )
+    route_table_blocks = [
+        body
+        for btype, labels, body in blocks
+        if btype == "resource" and labels and labels[0] == "oci_core_default_route_table"
+    ]
+    expect(
+        "infra/main.tf",
+        len(route_table_blocks) > 0
+        and re.search(r'destination\s*=\s*"0\.0\.0\.0/0"', route_table_blocks[0]) is not None
+        and "oci_core_internet_gateway" in route_table_blocks[0],
+        "the VCN's default route table must route 0.0.0.0/0 to the internet gateway",
     )
     expect(
         "infra/main.tf",
@@ -834,6 +867,13 @@ def check_instance():
         "main.tf [instance]",
         re.search(r'user_data\s*=\s*base64encode\(file\(', instance_body) is not None,
         "user_data must be base64-encoded: OCI rejects or ignores raw YAML",
+    )
+
+    expect(
+        "main.tf [instance]",
+        re.search(r'availability_domain\s*=\s*element\(\s*data\.oci_identity_availability_domains', instance_body) is not None
+        and "var.availability_domain_index" in instance_body,
+        "instance AD must come from var.availability_domain_index, element-wrapped so rotation cannot crash the plan",
     )
 
     # Instance must live in the default subnet and carry the reserved public IP.
@@ -2047,10 +2087,22 @@ def check_deploy_guards():
 
 FAKE_TOFU = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_TOFU_COUNT"
-n=$(wc -l < "$FAKE_TOFU_COUNT")
+n=$(grep -vc -e '-target' "$FAKE_TOFU_COUNT" || true)
 if [ "${FAKE_TOFU_MODE:-capacity}" = "auth" ]; then
     echo "Error: 401-Unauthorized, The required information to complete authentication was not provided" >&2
     exit 1
+fi
+# The hunter-arming call is a targeted apply: it usually succeeds, but the
+# starved-region test denies it FAKE_TOFU_ARM_FAIL_CAPACITY times first.
+if [[ "$*" == *-target* ]]; then
+    arm_n=$(grep -c -e '-target' "$FAKE_TOFU_COUNT")
+    if [ "${FAKE_TOFU_ARM_FAIL_CAPACITY:-0}" = "forever" ] \
+        || [ "$arm_n" -le "${FAKE_TOFU_ARM_FAIL_CAPACITY:-0}" ]; then
+        echo "Error: 500-InternalError, Out of host capacity." >&2
+        exit 1
+    fi
+    echo "Apply complete! Resources: 3 added, 0 changed, 0 destroyed."
+    exit 0
 fi
 if [ "${FAKE_TOFU_FAIL_CAPACITY:-0}" = "forever" ] || [ "$n" -le "${FAKE_TOFU_FAIL_CAPACITY:-0}" ]; then
     echo "Error: 500-InternalError, Out of host capacity." >&2
@@ -2060,7 +2112,7 @@ echo "Apply complete! Resources: 1 added, 0 changed, 0 destroyed."
 """
 
 
-def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum="6",
+def _run_retry(tmp, *, fail_capacity="0", arm_fail="0", mode="capacity", primary="3", maximum="6",
                delay="0", budget="3600"):
     """Run scripts/apply-retry.sh against a fake tofu and return (result, calls).
 
@@ -2070,8 +2122,11 @@ def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum=
       RETRY_BUDGET_SECONDS     total wall-clock budget for the loop
       RETRY_ATTEMPTS_PRIMARY   attempts at 2 OCPU / 12 GB before the fallback
       RETRY_MAX_ATTEMPTS       hard cap on total attempts
-      one line per attempt:    "attempt 1/4: VM.Standard.A1.Flex 2 OCPU / 12 GB"
-      one line on success:     "success: VM.Standard.A1.Flex 2 OCPU / 12 GB"
+      arming first, retrying:    "apply -auto-approve -target=oci_core_instance.hunter ..." until it
+                               succeeds (the hunter must exist even though the full apply always
+                               fails on the ARM box; even x86 micros can be starved)
+      one line per attempt:    "attempt 1/4: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 0"
+      one line on success:     "success: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 1"
     """
     work = Path(tmp)
     fake = work / "fake-tofu"
@@ -2084,6 +2139,7 @@ def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum=
         "TOFU_BIN": str(fake),
         "FAKE_TOFU_COUNT": str(calls),
         "FAKE_TOFU_FAIL_CAPACITY": fail_capacity,
+        "FAKE_TOFU_ARM_FAIL_CAPACITY": arm_fail,
         "FAKE_TOFU_MODE": mode,
         "RETRY_SLEEP": delay,
         "RETRY_BUDGET_SECONDS": budget,
@@ -2115,17 +2171,34 @@ def check_retry():
     if not script.exists():
         return
 
+    # Fake-tofu successes below make the script pin its winning AD in
+    # infra/terraform.tfvars; the suite must never pin (or clobber) the
+    # operator's real file, so save it now and restore it at the end.
+    tfvars = Path("infra/terraform.tfvars")
+    saved_tfvars = tfvars.read_text() if tfvars.exists() else None
+    tfvars.unlink(missing_ok=True)
+
     # Two out-of-capacity errors then success: exactly three requests, all at
     # full size, and the operator is told which shape won.
     with tempfile.TemporaryDirectory() as tmp:
         result, calls = _run_retry(tmp, fail_capacity="2", primary="3", maximum="6")
         output = result.stdout + result.stderr
+        apply_calls = [c for c in calls if "-target" not in c]
+        arm_calls = [c for c in calls if "-target" in c]
         expect("scripts/apply-retry.sh [transient]",
                result.returncode == 0,
                f"must succeed after transient capacity errors, got {result.returncode}: {output[-300:]!r}")
         expect("scripts/apply-retry.sh [transient]",
-               len(calls) == 3,
-               f"two capacity errors then success must run tofu exactly 3 times, ran {len(calls)}")
+               len(arm_calls) == 1
+               and all(t in arm_calls[0] for t in (
+                   "-target=oci_core_instance.hunter",
+                   "-target=oci_identity_dynamic_group.hunter",
+                   "-target=oci_identity_policy.hunter",
+               )),
+               f"the hunter must be armed with one targeted apply before retrying, got {arm_calls}")
+        expect("scripts/apply-retry.sh [transient]",
+               len(apply_calls) == 3,
+               f"two capacity errors then success must run tofu exactly 3 times, ran {len(apply_calls)}")
         attempts = ATTEMPT_LINE.findall(output)
         expect("scripts/apply-retry.sh [transient]",
                len(attempts) == 3,
@@ -2138,14 +2211,71 @@ def check_retry():
                f"must report the shape that succeeded, got {output[-300:]!r}")
         # Only variables declared in infra/variables.tf may be overridden; the
         # shape is a literal in infra/main.tf and tofu rejects -var for it.
-        for call in calls:
+        for call in apply_calls:
             overrides = set(re.findall(r"-var[ =](\w+)=", call))
             expect("scripts/apply-retry.sh [args]",
-                   overrides <= {"ocpus", "memory_in_gbs"},
-                   f"must only override declared variables, got {sorted(overrides - {'ocpus', 'memory_in_gbs'})} in {call!r}")
+                   overrides <= {"ocpus", "memory_in_gbs", "availability_domain_index"},
+                   f"must only override declared variables, got {sorted(overrides - {'ocpus', 'memory_in_gbs', 'availability_domain_index'})} in {call!r}")
             expect("scripts/apply-retry.sh [args]",
-                   {"ocpus", "memory_in_gbs"} <= overrides,
-                   f"must request ocpus and memory_in_gbs explicitly, got {call!r}")
+                   {"ocpus", "memory_in_gbs", "availability_domain_index"} <= overrides,
+                   f"must request ocpus, memory_in_gbs and availability_domain_index explicitly, got {call!r}")
+
+    # Capacity is per availability domain: the loop rotates AD indices across
+    # attempts and pins the winner in infra/terraform.tfvars (git-ignored) so
+    # later plain applies stay on the same AD instead of replacing the box.
+    # Earlier successful runs above may have left a pin; clear it so the
+    # rotation is actually exercised.
+    tfvars.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="1", primary="3", maximum="6")
+        output = result.stdout + result.stderr
+        indexes = [
+            m.group(1) for c in calls if "-target" not in c
+            and (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
+        ]
+        expect("scripts/apply-retry.sh [ad-rotation]",
+               result.returncode == 0,
+               f"must succeed once an AD has capacity, got {result.returncode}: {output[-300:]!r}")
+        expect("scripts/apply-retry.sh [ad-rotation]",
+               indexes == ["0", "1"],
+               f"capacity errors must rotate AD index 0 then 1, got {indexes}")
+        expect("scripts/apply-retry.sh [ad-rotation]",
+               tfvars.exists()
+               and re.search(r"^availability_domain_index = 1$", tfvars.read_text(), re.MULTILINE) is not None,
+               "must pin the winning AD in infra/terraform.tfvars")
+
+    # With a pin in place the loop must honor it: no rotation, no rewrite.
+    tfvars.write_text("availability_domain_index = 2\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, fail_capacity="0")
+        output = result.stdout + result.stderr
+        indexes = [
+            m.group(1) for c in calls if "-target" not in c
+            and (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
+        ]
+        expect("scripts/apply-retry.sh [ad-pin]",
+               result.returncode == 0 and indexes == ["2"],
+               f"a pinned AD must be honored instead of rotating, got {indexes}")
+        expect("scripts/apply-retry.sh [ad-pin]",
+               tfvars.read_text() == "availability_domain_index = 2\n",
+               "a pinned AD file must not be rewritten")
+
+    # Starved region: even the hunter's x86 micro is out of capacity. The arm
+    # step must retry, rotate ADs, and then hand over to the mc loop.
+    with tempfile.TemporaryDirectory() as tmp:
+        result, calls = _run_retry(tmp, arm_fail="1", fail_capacity="forever")
+        output = result.stdout + result.stderr
+        arm_calls = [c for c in calls if "-target" in c]
+        indexes = [
+            m.group(1) for c in arm_calls
+            if (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
+        ]
+        expect("scripts/apply-retry.sh [arm-retry]",
+               len(arm_calls) == 2 and indexes == ["0", "1"],
+               f"a starved hunter must retry in AD index 0 then 1, got {indexes}")
+        expect("scripts/apply-retry.sh [arm-retry]",
+               ATTEMPT_LINE.search(output) is not None,
+               f"the mc retry loop must start once the hunter is armed, got {output[-300:]!r}")
 
     # Permanent capacity failure: after the primary attempts, fall back to the
     # smallest still-sufficient shape and keep trying, then report it winning.
@@ -2159,12 +2289,13 @@ def check_retry():
         expect("scripts/apply-retry.sh [fallback]",
                [(int(o), int(m)) for _, _, o, m in attempts] == [(2, 12), (2, 12), (1, 6), (1, 6)],
                f"must request 2/12 twice then fall back to 1/6, got {attempts}")
+        apply_calls = [c for c in calls if "-target" not in c]
         expect("scripts/apply-retry.sh [fallback]",
-               len(calls) == 4 and all(
+               len(apply_calls) == 4 and all(
                    re.search(r"ocpus[= ]1\b", c) and re.search(r"memory_in_gbs[= ]6\b", c)
-                   for c in calls[2:]
+                   for c in apply_calls[2:]
                ),
-               f"the last two tofu runs must request the 1 OCPU / 6 GB shape, got {calls[2:]}")
+               f"the last two tofu runs must request the 1 OCPU / 6 GB shape, got {apply_calls[2:]}")
         success = SUCCESS_LINE.search(output)
         expect("scripts/apply-retry.sh [fallback]",
                success is not None and (int(success.group(1)), int(success.group(2))) == (1, 6),
@@ -2177,9 +2308,10 @@ def check_retry():
         expect("scripts/apply-retry.sh [exhausted]",
                result.returncode != 0,
                "must exit nonzero when no attempt gets capacity")
+        apply_calls = [c for c in calls if "-target" not in c]
         expect("scripts/apply-retry.sh [exhausted]",
-               len(calls) == 4,
-               f"must stop at RETRY_MAX_ATTEMPTS=4, ran {len(calls)} times")
+               len(apply_calls) == 4,
+               f"must stop at RETRY_MAX_ATTEMPTS=4, ran {len(apply_calls)} times")
         expect("scripts/apply-retry.sh [exhausted]",
                "Out of host capacity" in output,
                f"must surface tofu's capacity message, got {output[-300:]!r}")
@@ -2193,7 +2325,7 @@ def check_retry():
                result.returncode != 0,
                "must exit nonzero when the retry budget runs out")
         expect("scripts/apply-retry.sh [budget]",
-               len(calls) < 6,
+               len([c for c in calls if "-target" not in c]) < 6,
                f"the 1s budget must stop the loop before RETRY_MAX_ATTEMPTS=6, ran {len(calls)} times")
 
     # Any other error stops at once: retrying an auth failure hides it for hours.
@@ -2209,6 +2341,12 @@ def check_retry():
         expect("scripts/apply-retry.sh [auth]",
                "401-Unauthorized" in output,
                f"must surface tofu's own error message, got {output[-300:]!r}")
+
+    # End of group: put the operator's pin file back the way it was.
+    if saved_tfvars is None:
+        tfvars.unlink(missing_ok=True)
+    else:
+        tfvars.write_text(saved_tfvars)
 
 
 @group("retry-limits")
@@ -2233,7 +2371,7 @@ def check_retry_limits():
             expect("scripts/apply-retry.sh [limits]",
                    int(memory) <= 12,
                    f"attempt {index} requests {memory} GB, above the Free ceiling of 12")
-        for call in calls:
+        for call in [c for c in calls if "-target" not in c]:
             expect("scripts/apply-retry.sh [limits]",
                    re.search(r"ocpus[= ]2\b", call) is not None
                    or re.search(r"ocpus[= ]1\b", call) is not None,
@@ -2254,6 +2392,76 @@ def runbook_section(text, heading):
     return rest if end < 0 else rest[:end]
 
 
+@group("hunter")
+def check_hunter():
+    """Verify the capacity hunter: a free x86 micro that snipes the ARM slot."""
+    hunter_tf = Path("infra/hunter.tf")
+    expect("infra/hunter.tf", hunter_tf.exists(),
+           "infra/hunter.tf must exist: the capacity hunter is part of the design")
+    if not hunter_tf.exists():
+        return
+    text = hunter_tf.read_text()
+    blocks = top_level_blocks(text)
+    resource_types = {labels[0] for btype, labels, body in blocks if btype == "resource" and labels}
+    resource_bodies = {labels[0]: body for btype, labels, body in blocks if btype == "resource" and labels}
+
+    expect("infra/hunter.tf", "oci_core_instance" in resource_types,
+           "the hunter must be an OCI instance")
+    if "oci_core_instance" in resource_bodies:
+        body = resource_bodies["oci_core_instance"]
+        expect("infra/hunter.tf [instance]",
+               re.search(r'shape\s*=\s*"VM\.Standard\.E2\.1\.Micro"', body) is not None,
+               "the hunter must use the free x86 E2.1.Micro shape, not the contested ARM one")
+        expect("infra/hunter.tf [instance]",
+               re.search(r'assign_public_ip\s*=\s*false', body) is not None,
+               "the hunter VNIC must not take a public IP")
+        expect("infra/hunter.tf [instance]",
+               "hunt.sh" in body and "hunter-user-data.yaml.tpl" in body,
+               "the hunter must ship the hunt script and its cloud-init template")
+
+    expect("infra/hunter.tf", "oci_identity_dynamic_group" in resource_types,
+           "the hunter must authenticate as instance principal (dynamic group)")
+    expect("infra/hunter.tf", "oci_identity_policy" in resource_types,
+           "the hunter must have an IAM policy allowing launches")
+    expect("infra/hunter.tf [policy]",
+           "to manage instance-family" in text,
+           "the hunter policy must allow launching instances")
+    expect("infra/hunter.tf [policy]",
+           "to use virtual-network-family" in text,
+           "the hunter policy must allow attaching a VNIC to the subnet")
+
+    # The hunt script is the actual hunter: bash-checked like every script.
+    hunt = Path("infra/hunt.sh")
+    expect("infra/hunt.sh", hunt.exists(), "infra/hunt.sh must exist")
+    if hunt.exists():
+        result = subprocess.run(["bash", "-n", str(hunt)], capture_output=True, text=True)
+        expect("infra/hunt.sh", result.returncode == 0,
+               f"infra/hunt.sh must pass bash -n, got {result.stderr[:200]!r}")
+        h = hunt.read_text()
+        expect("infra/hunt.sh", "--auth instance_principal" in h,
+               "the hunt must authenticate as the instance, not a stored key")
+        expect("infra/hunt.sh", "compute instance list" in h,
+               "the hunt must check for an existing box before launching")
+        expect("infra/hunt.sh", "VM.Standard.A1.Flex" in h,
+               "the hunt must launch the A1 Flex shape")
+        expect("infra/hunt.sh", "tailscale_authkey" in h,
+               "the hunt must pass the tailnet key to the box's first boot")
+        expect("infra/hunt.sh",
+               re.search(r'ocpus=1', h) is not None and re.search(r'mem=6', h) is not None,
+               "the hunt must fall back to the small free shape after the full-size attempts")
+
+    # The target instance must ignore AD drift: a captured box must never be
+    # planned for replacement because the rotation index moved.
+    main_tf = Path("infra/main.tf")
+    if main_tf.exists():
+        mblocks = top_level_blocks(main_tf.read_text())
+        mc_bodies = [body for btype, labels, body in mblocks
+                     if btype == "resource" and labels and labels[0] == "oci_core_instance"]
+        expect("main.tf [instance]",
+               any("ignore_changes" in b and "availability_domain" in b for b in mc_bodies),
+               "the mc instance must ignore availability_domain changes so a captured box is never replaced")
+
+
 @group("docs")
 def check_docs():
     """Verify the operator runbook exists and covers the full contract."""
@@ -2268,6 +2476,7 @@ def check_docs():
     required_headings = [
         "# Prerequisites",
         "# First apply",
+        "# When the hunter captures the box",
         "# Public identity",
         "# Deploy",
         "# Overnight Chunky pregeneration",
@@ -2287,8 +2496,18 @@ def check_docs():
            "required headings must appear in order")
 
     checks = [
-        ("OCI console", "must name the OCI console for the API key"),
-        ("API keys", "must name the API keys screen"),
+        ("OCI console", "must name the OCI console for the compartment OCID"),
+        ("make login", "must name the make login target"),
+        ("mc-session", "must name the session profile the login prompt asks for"),
+        ("oci session authenticate", "must name the command that mints the short-lived token"),
+        ("TF_VAR_tenancy_ocid", "must name the tenancy input"),
+        ("TF_VAR_compartment_ocid", "must name the compartment input"),
+        ("TF_VAR_tailscale_authkey", "must name the Tailscale key input"),
+        ("cp .env.example .env", "must show how the git-ignored .env is created"),
+        ("mc-box-hunter", "must name the hunter instance"),
+        ("instance principal", "must name the hunter's credential-free auth"),
+        ("tofu -chdir=infra import", "must document importing the captured box"),
+        ("destroy -target", "must document retiring the hunter"),
         ("Tailscale admin console", "must name the Tailscale admin console"),
         ("Generate auth key", "must name the auth-key screen"),
         ("Access controls", "must name the screen that allows Tailscale SSH"),

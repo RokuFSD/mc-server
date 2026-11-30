@@ -2,8 +2,8 @@
 # Default is sa-saopaulo-1; use sa-vinhedo-1 as the fallback.
 # region = "sa-saopaulo-1"
 
-# Profile name in ~/.oci/config (no credentials are committed here).
-# config_file_profile = "DEFAULT"
+# Profile name in ~/.oci/config written by `make login` (no credentials are committed here).
+# config_file_profile = "mc-session"
 
 # tenancy_ocid = "ocid1.tenancy.oc1..<placeholder>"
 # compartment_ocid = "ocid1.compartment.oc1..<placeholder>"

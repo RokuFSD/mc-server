@@ -1,7 +1,12 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 
-.PHONY: help check plan apply deploy ssh destroy
+# Operator inputs (OCIDs, Tailscale key, deploy host) live in a git-ignored
+# .env beside this Makefile — copy from .env.example, fill once. Without it,
+# `make plan` still prompts interactively; `make apply` refuses loudly.
+-include .env
+
+.PHONY: help check plan apply deploy ssh console login destroy
 
 help: ## Show the available operator targets
 	@echo "Available targets:"
@@ -41,6 +46,12 @@ ssh: ## SSH into the deployed host via scripts/deploy.sh
 console: ## Attach to the Paper server console over the tailnet
 	@if [ ! -x scripts/deploy.sh ]; then echo "scripts/deploy.sh not present or not executable; cannot open the console" >&2; exit 1; fi
 	@scripts/deploy.sh console
+
+login: ## Authenticate to OCI with a short-lived browser session (60 min)
+	@command -v oci >/dev/null || { echo "oci CLI not installed: pipx install oci-cli" >&2; exit 1; }
+	@oci session authenticate
+	@oci iam region list --auth security_token --profile mc-session >/dev/null \
+		&& echo "logged in: profile mc-session, valid up to 60 minutes"
 
 destroy: ## Destroy OpenTofu-managed infrastructure
 	@if [ ! -d infra ]; then echo "infra/ module not present; cannot destroy" >&2; exit 1; fi

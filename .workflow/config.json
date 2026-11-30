@@ -1,8 +1,8 @@
 {
   "agents": {
-    "compiler": { "model": "opencode-go/deepseek-v4.1-flash", "sampling": "default", "reasoning": "medium" },
+    "compiler": { "model": "opencode-go/glm-5.3-flash", "sampling": "default", "reasoning": "medium" },
     "executor": {
-      "model": "opencode-go/kimi-k2.7-code",
+      "model": "opencode-go/glm-5.3",
       "tools": ["read", "edit", "write", "run"],
       "reasoning": "medium",
       "allow": [
@@ -14,7 +14,7 @@
         "tofu -chdir=infra validate"
       ]
     },
-    "review": { "model": "opencode-go/gpt-5.6-luna", "reasoning": "high" }
+    "review": { "model": "opencode-go/gpt-6-luna", "reasoning": "high" }
   },
   "gates": { "test": "make check" },
   "setup": [
