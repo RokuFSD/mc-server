@@ -71,4 +71,9 @@ variable "boot_volume_size_in_gbs" {
   description = "Boot volume size in GB. 100 leaves room for worlds inside the 200 GB Free allowance."
   type        = number
   default     = 100
+
+  validation {
+    condition     = var.boot_volume_size_in_gbs <= 200
+    error_message = "boot_volume_size_in_gbs must not exceed the Always Free block-storage allowance of 200 GB: above it Oracle bills per GB."
+  }
 }

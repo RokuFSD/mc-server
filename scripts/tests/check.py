@@ -934,6 +934,58 @@ def check_instance():
     )
 
 
+@group("spending-guards")
+def check_spending_guards():
+    """Pin every Always Free ceiling as a plan-time validation in the module.
+
+    The tenancy is Pay-As-You-Go, so an over-budget input must fail at plan
+    time, not bill. Every way of supplying a value — tfvars, environment
+    variable, CLI override — reaches the same variable block, so each of the
+    three ceilings (boot volume 200 GB, OCPUs 2, memory 12 GB) is pinned here
+    in the same style, and a refactor cannot quietly drop one.
+    """
+    variables_tf = Path("infra/variables.tf")
+    expect("infra/variables.tf", variables_tf.exists(), "infra/variables.tf must exist")
+    if not variables_tf.exists():
+        return
+
+    blocks = top_level_blocks(variables_tf.read_text())
+    ceilings = [
+        ("boot_volume_size_in_gbs", 200,
+         "the total Always Free block-storage allowance; above it Oracle bills per GB"),
+        ("ocpus", 2, "the Always Free compute allowance"),
+        ("memory_in_gbs", 12, "the Always Free memory allowance"),
+    ]
+    for var_name, ceiling, why in ceilings:
+        block_body = next(
+            (body for btype, labels, body in blocks
+             if btype == "variable" and labels == [var_name]),
+            "",
+        )
+        expect(
+            f"variables.tf [{var_name}]",
+            "validation" in block_body and f"{var_name} <= {ceiling}" in block_body,
+            f"{var_name} variable must have a validation block rejecting values "
+            f"above {ceiling}: {why}",
+        )
+
+    # The boot-volume error message must say why the cap exists: above the
+    # 200 GB allowance Oracle bills per GB, and the operator reading a
+    # rejected plan needs the reason in the message itself.
+    boot_block = next(
+        (body for btype, labels, body in blocks
+         if btype == "variable" and labels == ["boot_volume_size_in_gbs"]),
+        "",
+    )
+    error_match = re.search(r'error_message\s*=\s*"([^"]+)"', boot_block)
+    expect(
+        "variables.tf [boot_volume_size_in_gbs]",
+        error_match is not None and "bills" in error_match.group(1),
+        "the boot-volume validation error message must state that above 200 GB "
+        "Oracle bills per GB beyond the Always Free block-storage allowance",
+    )
+
+
 @group("bootstrap")
 def check_bootstrap():
     """Verify the first-boot cloud-init document sets up the Minecraft box."""
