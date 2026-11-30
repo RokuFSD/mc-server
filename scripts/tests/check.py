@@ -2510,6 +2510,9 @@ def check_payg():
     expect("docs/RUNBOOK.md [payg]", "Pay-As-You-Go" in section,
            "must document upgrading the tenancy to Pay-As-You-Go")
     expect("docs/RUNBOOK.md [payg]",
+           "Billing & Cost Management" in section and "Upgrade to Pay-As-You-Go" in section,
+           "must name the console path and the upgrade action, not just the concept")
+    expect("docs/RUNBOOK.md [payg]",
            "Always Free" in section and re.search(r"surviv", section, re.I) is not None,
            "must state that the Always Free allowance survives the upgrade")
     expect("docs/RUNBOOK.md [payg]", re.search(r"reversib", section, re.I) is not None,
@@ -2542,6 +2545,8 @@ def check_payg():
            re.search(r"support request", section, re.I) is not None
            and re.search(r"withdraw", section, re.I) is not None,
            "must tell the operator to withdraw the out-of-capacity support request")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"out-of-capacity", section, re.I) is not None,
+           "the withdrawal instruction must identify the case as the out-of-capacity one")
 
     # The allowance arithmetic that keeps this exact box at $0/month.
     for needle, message in (
