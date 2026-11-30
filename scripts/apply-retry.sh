@@ -36,41 +36,6 @@ need_int RETRY_AD_COUNT "$AD_COUNT"
 # that moved the AD would replace the instance wholesale.
 AD_PIN="$(sed -n 's/^availability_domain_index *= *\([0-9][0-9]*\).*/\1/p' infra/terraform.tfvars 2>/dev/null || true)"
 
-# Arm the hunter first. A full apply always dies on the ARM capacity error
-# before tofu schedules the independent hunter resources, so a targeted
-# apply is the only reliable way to get them built. In a starved region even
-# the free x86 micro can be out of capacity, so the arm step retries and
-# rotates availability domains within its own budget. Idempotent: once the
-# hunter is in state the first targeted apply is a fast no-op.
-echo "arming the capacity hunter (mc-box-hunter)"
-arm_start=$SECONDS
-arm_index=0
-while :; do
-    set +e
-    arm_output=$("$TOFU_BIN" -chdir=infra apply -auto-approve -input=false \
-        -target=oci_core_instance.hunter \
-        -target=oci_identity_dynamic_group.hunter \
-        -target=oci_identity_policy.hunter \
-        -var "availability_domain_index=$arm_index" 2>&1)
-    arm_status=$?
-    set -e
-    if [ "$arm_status" -eq 0 ]; then
-        break
-    fi
-    echo "$arm_output" >&2
-    if ! grep -qi "Out of host capacity" <<< "$arm_output"; then
-        echo "could not arm the hunter; the retry loop below cannot fix this" >&2
-        exit "$arm_status"
-    fi
-    if [ $((SECONDS - arm_start)) -ge "$BUDGET_SECONDS" ]; then
-        echo "giving up: ${BUDGET_SECONDS}s budget exhausted before the hunter could be armed" >&2
-        exit 1
-    fi
-    arm_index=$(( (arm_index + 1) % AD_COUNT ))
-    echo "hunter capacity retry: next attempt in ${DELAY_SECONDS}s, availability domain index $arm_index" >&2
-    sleep "$DELAY_SECONDS"
-done
-
 # The shape is a literal in infra/main.tf and is not a variable there, so only
 # ocpus and memory_in_gbs are passed as overrides.
 SHAPE="VM.Standard.A1.Flex"

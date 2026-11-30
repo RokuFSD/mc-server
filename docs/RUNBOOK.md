@@ -55,8 +55,9 @@ Reusable off because the key is single-use: it is also stored in the OpenTofu
 state, and a second box should need a second key. Ephemeral off because an
 ephemeral node is removed from the tailnet when it goes offline, and a stopped
 instance would then be unreachable for good. The long expiry matters because
-the capacity hunter may wait weeks before the box's first boot consumes the
-key; once used, it is dead weight and a rebuild wants a fresh one.
+a region with scarce capacity can delay the box's first boot — and with it
+the moment the key is consumed — for weeks; once used, it is dead weight and
+a rebuild wants a fresh one.
 
 ## Allow Tailscale SSH
 
@@ -145,54 +146,10 @@ instance, reserved public IP and closed security list exist in OCI. The box
 boots, joins the tailnet and installs
 Java, Paper and the plugins on its own; give it about five minutes.
 
-The same apply also creates **`mc-box-hunter`**: an Always Free x86 micro
-that keeps hunting the ARM slot around the clock, because A1 slots open for
-minutes at a time and manual sessions lose them to other people's bots. The
-hunter authenticates as itself (instance principal), so no permanent
-credential exists anywhere, and it launches the real box with exactly the
-same image, subnet and first-boot cloud-init as the apply above. You will
-see `arming the capacity hunter` as the apply's first step: the hunter is
-created before the retry loop starts, because a full apply that fails on the
-ARM box would stop before tofu ever reached the hunter's resources. In a
-starved region even the free x86 micro can be out of capacity, so the arming
-step retries and rotates availability domains on its own before the ARM loop
-begins.
-
 If the capacity loop gives up (exit nonzero), nothing needs fixing: the
-network and the hunter are already built and recorded in state, and the
-hunter keeps making one launch attempt per minute, rotating availability
-domains and falling back to the small shape on its own. Leave it armed.
-Glance at the Tailscale **Machines** screen once a day, and do not run
-`make apply` again while no box exists — the hunter and a manual apply could
-both catch a slot and launch two half-size boxes. `make plan` is always safe.
-
-# When the hunter captures the box
-
-You know the hunt is over the moment `mc-box` appears on the Tailscale
-**Machines** screen: the box joins the tailnet on its first boot, exactly as
-a manual apply would have made it. Adopt the captured box into the
-repository's state with three commands:
-
-```bash
-# 1. Find the instance OCID: OCI console → Compute → Instances → mc-box.
-tofu -chdir=infra import oci_core_instance.mc ocid1.instance.oc1.....
-
-# 2. Reconcile: attaches the reserved public IP and, if the hunter captured
-#    the small shape, tries to grow the box to 2 OCPU / 12 GB in place.
-make apply
-
-# 3. Retire the hunter.
-tofu -chdir=infra destroy -target=oci_core_instance.hunter
-```
-
-Two honest notes:
-
-- Growing 1/6 to 2/12 is also capacity-checked. If step 2 reports
-  **Out of host capacity** again, nothing is broken: the box stays at the
-  small shape, is fully playable, and a later `make apply` grows it.
-- The hunter exits on its own once the box exists; destroying it is hygiene,
-  not necessity. The dynamic group and IAM policy it leaves behind are free
-  no-ops — add `-target`s for them if you want them gone too.
+network built so far is already recorded in state, and you simply run
+`make apply` again in a later window — the loop re-enters the same
+rotation from scratch. `make plan` is always safe.
 
 # Public identity
 

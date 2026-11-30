@@ -133,9 +133,8 @@ resource "oci_core_instance" "mc" {
       error_message = "No Ubuntu LTS image was found in this region; set image_ocid to a specific image."
     }
 
-    # The AD is only a launch-time choice. Once the box exists (including one
-    # captured by the hunter and imported), no apply may plan a replacement
-    # just because the index rotated.
+    # The AD is only a launch-time choice. Once the box exists, no apply may
+    # plan a replacement just because the index rotated.
     ignore_changes = [availability_domain]
   }
 }

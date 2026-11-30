@@ -2087,22 +2087,10 @@ def check_deploy_guards():
 
 FAKE_TOFU = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_TOFU_COUNT"
-n=$(grep -vc -e '-target' "$FAKE_TOFU_COUNT" || true)
+n=$(wc -l < "$FAKE_TOFU_COUNT")
 if [ "${FAKE_TOFU_MODE:-capacity}" = "auth" ]; then
     echo "Error: 401-Unauthorized, The required information to complete authentication was not provided" >&2
     exit 1
-fi
-# The hunter-arming call is a targeted apply: it usually succeeds, but the
-# starved-region test denies it FAKE_TOFU_ARM_FAIL_CAPACITY times first.
-if [[ "$*" == *-target* ]]; then
-    arm_n=$(grep -c -e '-target' "$FAKE_TOFU_COUNT")
-    if [ "${FAKE_TOFU_ARM_FAIL_CAPACITY:-0}" = "forever" ] \
-        || [ "$arm_n" -le "${FAKE_TOFU_ARM_FAIL_CAPACITY:-0}" ]; then
-        echo "Error: 500-InternalError, Out of host capacity." >&2
-        exit 1
-    fi
-    echo "Apply complete! Resources: 3 added, 0 changed, 0 destroyed."
-    exit 0
 fi
 if [ "${FAKE_TOFU_FAIL_CAPACITY:-0}" = "forever" ] || [ "$n" -le "${FAKE_TOFU_FAIL_CAPACITY:-0}" ]; then
     echo "Error: 500-InternalError, Out of host capacity." >&2
@@ -2112,7 +2100,7 @@ echo "Apply complete! Resources: 1 added, 0 changed, 0 destroyed."
 """
 
 
-def _run_retry(tmp, *, fail_capacity="0", arm_fail="0", mode="capacity", primary="3", maximum="6",
+def _run_retry(tmp, *, fail_capacity="0", mode="capacity", primary="3", maximum="6",
                delay="0", budget="3600"):
     """Run scripts/apply-retry.sh against a fake tofu and return (result, calls).
 
@@ -2122,9 +2110,6 @@ def _run_retry(tmp, *, fail_capacity="0", arm_fail="0", mode="capacity", primary
       RETRY_BUDGET_SECONDS     total wall-clock budget for the loop
       RETRY_ATTEMPTS_PRIMARY   attempts at 2 OCPU / 12 GB before the fallback
       RETRY_MAX_ATTEMPTS       hard cap on total attempts
-      arming first, retrying:    "apply -auto-approve -target=oci_core_instance.hunter ..." until it
-                               succeeds (the hunter must exist even though the full apply always
-                               fails on the ARM box; even x86 micros can be starved)
       one line per attempt:    "attempt 1/4: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 0"
       one line on success:     "success: VM.Standard.A1.Flex 2 OCPU / 12 GB in availability domain index 1"
     """
@@ -2139,7 +2124,6 @@ def _run_retry(tmp, *, fail_capacity="0", arm_fail="0", mode="capacity", primary
         "TOFU_BIN": str(fake),
         "FAKE_TOFU_COUNT": str(calls),
         "FAKE_TOFU_FAIL_CAPACITY": fail_capacity,
-        "FAKE_TOFU_ARM_FAIL_CAPACITY": arm_fail,
         "FAKE_TOFU_MODE": mode,
         "RETRY_SLEEP": delay,
         "RETRY_BUDGET_SECONDS": budget,
@@ -2183,19 +2167,13 @@ def check_retry():
     with tempfile.TemporaryDirectory() as tmp:
         result, calls = _run_retry(tmp, fail_capacity="2", primary="3", maximum="6")
         output = result.stdout + result.stderr
-        apply_calls = [c for c in calls if "-target" not in c]
-        arm_calls = [c for c in calls if "-target" in c]
+        apply_calls = calls
         expect("scripts/apply-retry.sh [transient]",
                result.returncode == 0,
                f"must succeed after transient capacity errors, got {result.returncode}: {output[-300:]!r}")
         expect("scripts/apply-retry.sh [transient]",
-               len(arm_calls) == 1
-               and all(t in arm_calls[0] for t in (
-                   "-target=oci_core_instance.hunter",
-                   "-target=oci_identity_dynamic_group.hunter",
-                   "-target=oci_identity_policy.hunter",
-               )),
-               f"the hunter must be armed with one targeted apply before retrying, got {arm_calls}")
+               not any("-target" in c for c in calls),
+               f"the wrapper must not run targeted applies: nothing needs arming, got {calls}")
         expect("scripts/apply-retry.sh [transient]",
                len(apply_calls) == 3,
                f"two capacity errors then success must run tofu exactly 3 times, ran {len(apply_calls)}")
@@ -2230,8 +2208,8 @@ def check_retry():
         result, calls = _run_retry(tmp, fail_capacity="1", primary="3", maximum="6")
         output = result.stdout + result.stderr
         indexes = [
-            m.group(1) for c in calls if "-target" not in c
-            and (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
+            m.group(1) for c in calls
+            if (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
         ]
         expect("scripts/apply-retry.sh [ad-rotation]",
                result.returncode == 0,
@@ -2250,8 +2228,8 @@ def check_retry():
         result, calls = _run_retry(tmp, fail_capacity="0")
         output = result.stdout + result.stderr
         indexes = [
-            m.group(1) for c in calls if "-target" not in c
-            and (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
+            m.group(1) for c in calls
+            if (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
         ]
         expect("scripts/apply-retry.sh [ad-pin]",
                result.returncode == 0 and indexes == ["2"],
@@ -2259,23 +2237,6 @@ def check_retry():
         expect("scripts/apply-retry.sh [ad-pin]",
                tfvars.read_text() == "availability_domain_index = 2\n",
                "a pinned AD file must not be rewritten")
-
-    # Starved region: even the hunter's x86 micro is out of capacity. The arm
-    # step must retry, rotate ADs, and then hand over to the mc loop.
-    with tempfile.TemporaryDirectory() as tmp:
-        result, calls = _run_retry(tmp, arm_fail="1", fail_capacity="forever")
-        output = result.stdout + result.stderr
-        arm_calls = [c for c in calls if "-target" in c]
-        indexes = [
-            m.group(1) for c in arm_calls
-            if (m := re.search(r"-var[ =]availability_domain_index[= ](\d+)", c))
-        ]
-        expect("scripts/apply-retry.sh [arm-retry]",
-               len(arm_calls) == 2 and indexes == ["0", "1"],
-               f"a starved hunter must retry in AD index 0 then 1, got {indexes}")
-        expect("scripts/apply-retry.sh [arm-retry]",
-               ATTEMPT_LINE.search(output) is not None,
-               f"the mc retry loop must start once the hunter is armed, got {output[-300:]!r}")
 
     # Permanent capacity failure: after the primary attempts, fall back to the
     # smallest still-sufficient shape and keep trying, then report it winning.
@@ -2289,7 +2250,7 @@ def check_retry():
         expect("scripts/apply-retry.sh [fallback]",
                [(int(o), int(m)) for _, _, o, m in attempts] == [(2, 12), (2, 12), (1, 6), (1, 6)],
                f"must request 2/12 twice then fall back to 1/6, got {attempts}")
-        apply_calls = [c for c in calls if "-target" not in c]
+        apply_calls = calls
         expect("scripts/apply-retry.sh [fallback]",
                len(apply_calls) == 4 and all(
                    re.search(r"ocpus[= ]1\b", c) and re.search(r"memory_in_gbs[= ]6\b", c)
@@ -2308,7 +2269,7 @@ def check_retry():
         expect("scripts/apply-retry.sh [exhausted]",
                result.returncode != 0,
                "must exit nonzero when no attempt gets capacity")
-        apply_calls = [c for c in calls if "-target" not in c]
+        apply_calls = calls
         expect("scripts/apply-retry.sh [exhausted]",
                len(apply_calls) == 4,
                f"must stop at RETRY_MAX_ATTEMPTS=4, ran {len(apply_calls)} times")
@@ -2325,7 +2286,7 @@ def check_retry():
                result.returncode != 0,
                "must exit nonzero when the retry budget runs out")
         expect("scripts/apply-retry.sh [budget]",
-               len([c for c in calls if "-target" not in c]) < 6,
+               len(calls) < 6,
                f"the 1s budget must stop the loop before RETRY_MAX_ATTEMPTS=6, ran {len(calls)} times")
 
     # Any other error stops at once: retrying an auth failure hides it for hours.
@@ -2371,7 +2332,7 @@ def check_retry_limits():
             expect("scripts/apply-retry.sh [limits]",
                    int(memory) <= 12,
                    f"attempt {index} requests {memory} GB, above the Free ceiling of 12")
-        for call in [c for c in calls if "-target" not in c]:
+        for call in calls:
             expect("scripts/apply-retry.sh [limits]",
                    re.search(r"ocpus[= ]2\b", call) is not None
                    or re.search(r"ocpus[= ]1\b", call) is not None,
@@ -2392,74 +2353,62 @@ def runbook_section(text, heading):
     return rest if end < 0 else rest[:end]
 
 
-@group("hunter")
-def check_hunter():
-    """Verify the capacity hunter: a free x86 micro that snipes the ARM slot."""
-    hunter_tf = Path("infra/hunter.tf")
-    expect("infra/hunter.tf", hunter_tf.exists(),
-           "infra/hunter.tf must exist: the capacity hunter is part of the design")
-    if not hunter_tf.exists():
-        return
-    text = hunter_tf.read_text()
-    blocks = top_level_blocks(text)
-    resource_types = {labels[0] for btype, labels, body in blocks if btype == "resource" and labels}
-    resource_bodies = {labels[0]: body for btype, labels, body in blocks if btype == "resource" and labels}
+# The retired micro's name is assembled at runtime so this group can scan the
+# repository — and this very file — for every trace of it without containing
+# the literal string itself.
+HUNT = "hu" + "nt"
+RETIRED = HUNT + "er"
 
-    expect("infra/hunter.tf", "oci_core_instance" in resource_types,
-           "the hunter must be an OCI instance")
-    if "oci_core_instance" in resource_bodies:
-        body = resource_bodies["oci_core_instance"]
-        expect("infra/hunter.tf [instance]",
-               re.search(r'shape\s*=\s*"VM\.Standard\.E2\.1\.Micro"', body) is not None,
-               "the hunter must use the free x86 E2.1.Micro shape, not the contested ARM one")
-        expect("infra/hunter.tf [instance]",
-               re.search(r'assign_public_ip\s*=\s*false', body) is not None,
-               "the hunter VNIC must not take a public IP")
-        expect("infra/hunter.tf [instance]",
-               "hunt.sh" in body and "hunter-user-data.yaml.tpl" in body,
-               "the hunter must ship the hunt script and its cloud-init template")
 
-    expect("infra/hunter.tf", "oci_identity_dynamic_group" in resource_types,
-           "the hunter must authenticate as instance principal (dynamic group)")
-    expect("infra/hunter.tf", "oci_identity_policy" in resource_types,
-           "the hunter must have an IAM policy allowing launches")
-    expect("infra/hunter.tf [policy]",
-           "to manage instance-family" in text,
-           "the hunter policy must allow launching instances")
-    expect("infra/hunter.tf [policy]",
-           "to use virtual-network-family" in text,
-           "the hunter policy must allow attaching a VNIC to the subnet")
+@group("no-" + RETIRED)
+def check_retired_gone():
+    """Verify the removed capacity sniper left nothing behind.
 
-    # The hunt script is the actual hunter: bash-checked like every script.
-    hunt = Path("infra/hunt.sh")
-    expect("infra/hunt.sh", hunt.exists(), "infra/hunt.sh must exist")
-    if hunt.exists():
-        result = subprocess.run(["bash", "-n", str(hunt)], capture_output=True, text=True)
-        expect("infra/hunt.sh", result.returncode == 0,
-               f"infra/hunt.sh must pass bash -n, got {result.stderr[:200]!r}")
-        h = hunt.read_text()
-        expect("infra/hunt.sh", "--auth instance_principal" in h,
-               "the hunt must authenticate as the instance, not a stored key")
-        expect("infra/hunt.sh", "compute instance list" in h,
-               "the hunt must check for an existing box before launching")
-        expect("infra/hunt.sh", "VM.Standard.A1.Flex" in h,
-               "the hunt must launch the A1 Flex shape")
-        expect("infra/hunt.sh", "tailscale_authkey" in h,
-               "the hunt must pass the tailnet key to the box's first boot")
-        expect("infra/hunt.sh",
-               re.search(r'ocpus=1', h) is not None and re.search(r'mem=6', h) is not None,
-               "the hunt must fall back to the small free shape after the full-size attempts")
+    The tenancy moved to Pay-As-You-Go, where launch priority makes the
+    capacity lottery obsolete, so the x86 micro that used to snipe the ARM
+    slot around the clock was removed from the repository entirely.
+    """
+    gone_files = [
+        f"infra/{RETIRED}.tf",
+        f"infra/{HUNT}.sh",
+        f"infra/{RETIRED}-user-data.yaml.tpl",
+    ]
+    for rel in gone_files:
+        expect(rel, not Path(rel).exists(),
+               f"{rel} must not exist: the {RETIRED} was removed from the repository")
 
-    # The target instance must ignore AD drift: a captured box must never be
-    # planned for replacement because the rotation index moved.
-    main_tf = Path("infra/main.tf")
-    if main_tf.exists():
-        mblocks = top_level_blocks(main_tf.read_text())
-        mc_bodies = [body for btype, labels, body in mblocks
-                     if btype == "resource" and labels and labels[0] == "oci_core_instance"]
-        expect("main.tf [instance]",
-               any("ignore_changes" in b and "availability_domain" in b for b in mc_bodies),
-               "the mc instance must ignore availability_domain changes so a captured box is never replaced")
+    # No resource, data source, dynamic group, policy or count may survive in
+    # the rest of the module.
+    for rel in ("infra/main.tf", "infra/variables.tf", "infra/outputs.tf"):
+        path = Path(rel)
+        if path.exists():
+            expect(rel, RETIRED not in path.read_text().lower(),
+                   f"{rel} must not mention the removed {RETIRED} resources")
+
+    # The apply wrapper must enter the ARM capacity retry loop directly: no
+    # arming stage, no targeted apply.
+    retry = Path("scripts/apply-retry.sh")
+    if retry.exists():
+        text = retry.read_text()
+        expect("scripts/apply-retry.sh", RETIRED not in text.lower(),
+               "the arming loop must be gone: make apply retries capacity directly")
+        expect("scripts/apply-retry.sh", "-target" not in text,
+               "no targeted apply may remain: there is nothing left to arm")
+
+    # The assertion suite itself must have dropped the group, the fake-tofu
+    # arming branch, the arm-retry test and the script checks for it.
+    suite = Path("scripts/tests/check.py")
+    if suite.exists():
+        expect("scripts/tests/check.py", RETIRED not in suite.read_text().lower(),
+               "the assertion suite must not keep groups, fixtures or pins for the removed micro")
+
+    # The docs must tell the plain capacity-retry story again: no paragraphs,
+    # no adoption section, no decision row.
+    for rel in ("docs/RUNBOOK.md", "README.md"):
+        path = Path(rel)
+        if path.exists():
+            expect(rel, RETIRED not in path.read_text().lower(),
+                   f"{rel} must not mention the removed micro")
 
 
 @group("docs")
@@ -2476,7 +2425,6 @@ def check_docs():
     required_headings = [
         "# Prerequisites",
         "# First apply",
-        "# When the hunter captures the box",
         "# Public identity",
         "# Deploy",
         "# Overnight Chunky pregeneration",
@@ -2504,10 +2452,6 @@ def check_docs():
         ("TF_VAR_compartment_ocid", "must name the compartment input"),
         ("TF_VAR_tailscale_authkey", "must name the Tailscale key input"),
         ("cp .env.example .env", "must show how the git-ignored .env is created"),
-        ("mc-box-hunter", "must name the hunter instance"),
-        ("instance principal", "must name the hunter's credential-free auth"),
-        ("tofu -chdir=infra import", "must document importing the captured box"),
-        ("destroy -target", "must document retiring the hunter"),
         ("Tailscale admin console", "must name the Tailscale admin console"),
         ("Generate auth key", "must name the auth-key screen"),
         ("Access controls", "must name the screen that allows Tailscale SSH"),

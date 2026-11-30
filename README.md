@@ -31,7 +31,6 @@ Constraints that shaped every decision:
 | Boot volume | 100 GB (min 47) | 200 GB free allowance, room for worlds |
 | Public IP | Reserved | Survives stop/start and resize |
 | Access | **Tailscale only**, no public port | No scanners, no DDoS, no whitelist babysitting |
-| Capacity | **Hunter**: free `VM.Standard.E2.1.Micro` retries the launch 24/7 with instance-principal auth | A1 slots open for minutes and are sniped by bots; awake-only retries lose |
 | Hard limits | never exceed 2 OCPU / 12 GB, never change region | Above that Oracle bills ~$7/OCPU/mo |
 | Exit | Vultr São Paulo ~$30/mo, in-place resize | Cheaper than Oracle PAYG (~$55/mo for 4/24) |
 | Monthly cost | **$0** | |
@@ -92,7 +91,7 @@ in a git-ignored `.env` copied from `.env.example`, which the Makefile loads int
 ## Layout
 
 ```
-infra/     OpenTofu: provider, network + firewall, instance, capacity hunter, cloud-init render
+infra/     OpenTofu: provider, network + firewall, instance, cloud-init render
 server/    what runs on the box: server.properties, aikar-flags.txt, systemd units, pins
 scripts/   deploy.sh (rsync + restart), apply-retry.sh (capacity loop)
 Makefile   login | plan | apply | deploy | ssh | console | destroy
@@ -108,8 +107,6 @@ and pushed with `scripts/deploy.sh` afterwards. Same files in both paths, so no 
 - Static inputs (`TF_VAR_tenancy_ocid`, `TF_VAR_tailscale_authkey`, optional
   `TF_VAR_compartment_ocid`, `DEPLOY_HOST`) live in a git-ignored `.env` loaded by the Makefile,
   so no target prompts or needs shell exports.
-- A free x86 micro (`mc-box-hunter`) launches the ARM box the moment capacity appears,
-  authenticated as an instance principal; the runbook documents the import of the captured box.
 - The default region is `sa-saopaulo-1`; use `sa-vinhedo-1` as the fallback if São Paulo is out of capacity.
 
 ## Deploying configuration changes
