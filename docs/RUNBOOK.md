@@ -42,6 +42,94 @@ the session actually works. Nothing secret enters this repository.
 `make apply`. When tofu reports an expired token, run `make login` again —
 that is the entire re-authentication ceremony.
 
+## The PAYG upgrade
+
+Three one-time actions in the OCI Console, done after the login above and
+before the first `make apply`. They are operator actions, not code — nothing
+in this repository performs them — and they are written here so they are
+followable without asking anyone.
+
+### Upgrade the tenancy to Pay-As-You-Go
+
+The first apply works best on a Pay-As-You-Go tenancy: a PAYG tenancy gets
+launch priority in the region, so the capacity-retry loop in `make apply`
+no longer has to win a lottery against every free-tier tenant.
+
+1. Sign in to the **OCI Console** with the same console identity you used for
+   `make login`.
+2. Open the navigation menu and go to **Billing & Cost Management →
+   Subscription** (some consoles label it **Upgrade**). Oracle also emails
+   Always Free tenancies an upgrade invitation with a direct link; either
+   path works.
+3. Click the upgrade button — the console names it something like
+   **Upgrade to Pay-As-You-Go**.
+4. **Read the console's fine print about reversibility before you click.**
+   It states whether and how the upgrade can be undone. Do not skip it; the
+   click is the one moment that fine print matters.
+
+**The Always Free allowance survives the upgrade.** Pay-As-You-Go is a
+billing relationship, not a new set of limits: the free ARM compute, memory
+and block-storage allowances keep working exactly as before, and a resource
+inside the allowance keeps billing $0.
+
+### Create the $1 budget tripwire
+
+**OCI has no hard spending cap.** Nothing in the platform stops spending at
+a limit — budget alerts are **email only**, and they are the only tripwire
+this plan has. So create the budget before the first apply, not after the
+first surprise.
+
+1. In the console, go to **Billing & Cost Management → Budgets** and click
+   **Create Budget**.
+2. Scope it to the **root compartment** — the same compartment the box, VCN
+   and subnet are created in — so nothing this plan builds can bill outside
+   its sight.
+3. Name it anything (for example `mc-tripwire`), set the amount to **$1**
+   with a **monthly** processing period.
+4. Add three alert rules, each with your own email address as the recipient:
+   - **50% actual** — spending passed $0.50.
+   - **100% actual** — spending passed $1.00.
+   - **100% forecast** — the forecast says the month will end above $1.00.
+5. Save the budget and confirm all three rules are listed.
+
+Any of the three emails landing means something left the Always Free
+allowance — the arithmetic below says exactly what that something can be.
+
+### Withdraw the capacity support request
+
+If an earlier window filed an Oracle **support request** asking for
+out-of-capacity relief (a case asking Oracle for A1 capacity in the region),
+**withdraw it now** — the PAYG upgrade makes it **obsolete**: a PAYG tenancy
+gets launch priority, and the capacity retry in `make apply` handles the
+rest. In the console, open **Support → Support Cases**, choose the case,
+and pick **Withdraw case**. If you never filed one, there is nothing to do.
+
+### The allowance arithmetic: why this exact box bills $0/month
+
+The honesty behind the $0 claim, per month, on the Pay-As-You-Go tenancy:
+
+- **Compute:** the box runs 2 OCPU continuously — 2 OCPU × 730 hours =
+  **1,460 of the 1,500 free OCPU-hours**.
+- **Memory:** 12 GB continuously — 12 GB × 730 hours = **8,760 of the 9,000
+  free GB-hours**.
+- **Block storage:** the **100 GB** boot volume sits inside the **200 GB
+  free block-storage allowance**.
+
+Every number sits under its ceiling, so a box built exactly by this
+repository bills **$0/month**. The ceilings are also enforced in code:
+`infra/variables.tf` rejects any plan above 2 OCPU, 12 GB or 200 GB, so the
+arithmetic cannot be broken by a typo either.
+
+### The one silent billing risk: the reserved public IP
+
+An **unattached reserved public IP bills a few dollars a month** — Always
+Free does not cover a reserved IP that is attached to nothing. A destroyed
+box must therefore take its reserved IP with it. This repository does that
+for you: the reserved public IP is an OpenTofu resource, so `make destroy`
+removes it together with the box. The risk is manual teardown — if you ever
+delete the instance in the console by hand, delete its reserved public IP
+in the same sitting, or it will bill silently every month afterwards.
+
 ## Create the Tailscale auth key
 
 The box joins your tailnet by itself on first boot, using this key.

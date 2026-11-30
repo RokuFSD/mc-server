@@ -2464,6 +2464,116 @@ def check_retired_gone():
                    f"{rel} must not mention the removed micro")
 
 
+@group("payg")
+def check_payg():
+    """Pin the PAYG upgrade runbook section and the README's honest cost row.
+
+    The tenancy runs Pay-As-You-Go and OCI has no hard spending cap, so the
+    only things standing between the operator and a surprise bill are written
+    words: the upgrade step, the $1 budget tripwire, the allowance arithmetic,
+    and the warning that an unattached reserved IP bills by itself. This
+    group pins all of them so the numbers cannot silently rot.
+    """
+    runbook = Path("docs/RUNBOOK.md")
+    readme = Path("README.md")
+    expect("docs/RUNBOOK.md", runbook.exists(), "docs/RUNBOOK.md must exist")
+    expect("README.md", readme.exists(), "README.md must exist")
+    if not runbook.exists():
+        return
+
+    text = runbook.read_text()
+
+    # The PAYG upgrade is a prerequisite step: after the one-time logins,
+    # before the first apply.
+    heading = "## The PAYG upgrade"
+    start = text.find(heading)
+    expect("docs/RUNBOOK.md", start >= 0, f"must contain heading {heading!r}")
+    login_at = text.find("## Log in to OCI")
+    apply_at = text.find("\n# First apply")
+    expect("docs/RUNBOOK.md",
+           0 <= login_at < start and 0 <= start < apply_at,
+           "The PAYG upgrade must sit between the one-time logins and the first apply")
+    if start < 0:
+        return
+    rest = text[start:]
+    end = re.search(r"\n## |\n# ", rest)
+    section = rest[: end.start()] if end else rest
+
+    # (1) The console upgrade to Pay-As-You-Go.
+    expect("docs/RUNBOOK.md [payg]", "Pay-As-You-Go" in section,
+           "must document upgrading the tenancy to Pay-As-You-Go")
+    expect("docs/RUNBOOK.md [payg]",
+           "Always Free" in section and re.search(r"surviv", section, re.I) is not None,
+           "must state that the Always Free allowance survives the upgrade")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"reversib", section, re.I) is not None,
+           "must tell the operator to read the console's reversibility fine print before clicking")
+
+    # (2) The $1 budget on the root compartment: the only tripwire.
+    expect("docs/RUNBOOK.md [payg]", "$1" in section,
+           "must create a $1 per-month budget")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"root compartment", section, re.I) is not None,
+           "the budget must be created on the root compartment")
+    expect("docs/RUNBOOK.md [payg]", "50% actual" in section,
+           "the budget must have a 50% actual alert rule")
+    expect("docs/RUNBOOK.md [payg]", "100% actual" in section,
+           "the budget must have a 100% actual alert rule")
+    expect("docs/RUNBOOK.md [payg]", "100% forecast" in section,
+           "the budget must have a 100% forecast alert rule")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"email", section, re.I) is not None,
+           "the alert rules must go to the operator's email")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"no hard spending cap", section, re.I) is not None,
+           "must state plainly that OCI has no hard spending cap: budget alerts are email only")
+
+    # (3) Withdraw the obsolete out-of-capacity support request.
+    expect("docs/RUNBOOK.md [payg]",
+           re.search(r"support request", section, re.I) is not None
+           and re.search(r"withdraw", section, re.I) is not None,
+           "must tell the operator to withdraw the out-of-capacity support request")
+
+    # The allowance arithmetic that keeps this exact box at $0/month.
+    for needle, message in (
+        ("1,460", "must state the 2 OCPU continuous usage: 1,460 OCPU-hours"),
+        ("1,500", "must name the 1,500 free OCPU-hours ceiling"),
+        ("8,760", "must state the 12 GB continuous usage: 8,760 GB-hours"),
+        ("9,000", "must name the 9,000 free GB-hours ceiling"),
+        ("OCPU-hour", "must name the OCPU-hours unit"),
+        ("GB-hour", "must name the GB-hours unit"),
+        ("100 GB", "must name the 100 GB boot volume"),
+        ("200 GB", "must name the 200 GB free block-storage allowance"),
+        ("$0", "must state the box stays at $0/month"),
+    ):
+        expect("docs/RUNBOOK.md [payg]", needle in section, message)
+
+    # The one silent billing risk: an unattached reserved public IP.
+    expect("docs/RUNBOOK.md [payg]", re.search(r"unattached", section, re.I) is not None,
+           "must warn that an unattached reserved public IP bills by itself")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"reserved public IP", section, re.I) is not None,
+           "the warning must name the reserved public IP")
+    expect("docs/RUNBOOK.md [payg]", re.search(r"destroy", section, re.I) is not None,
+           "must say a destroyed box must take its reserved IP with it")
+
+    if not readme.exists():
+        return
+    readme_text = readme.read_text()
+
+    # The cost decision row is anchored to the PAYG reality.
+    cost_row = next(
+        (line for line in readme_text.splitlines()
+         if line.strip().startswith("| Monthly cost")),
+        "",
+    )
+    expect("README.md [cost row]", cost_row != "",
+           "README.md must keep a Monthly cost decision row")
+    for needle in ("$0/month", "Pay-As-You-Go tenancy inside Always Free allowances",
+                   "$1 budget alert as the tripwire"):
+        expect("README.md [cost row]", needle in cost_row,
+               f"the Monthly cost row must state {needle!r}")
+
+    # The retired capacity sniper's decision row stays gone.
+    expect("README.md", RETIRED not in readme_text.lower(),
+           f"README.md must not carry a capacity {RETIRED} row")
+
+
 @group("docs")
 def check_docs():
     """Verify the operator runbook exists and covers the full contract."""

@@ -33,7 +33,7 @@ Constraints that shaped every decision:
 | Access | **Tailscale only**, no public port | No scanners, no DDoS, no whitelist babysitting |
 | Hard limits | never exceed 2 OCPU / 12 GB, never change region | Above that Oracle bills ~$7/OCPU/mo |
 | Exit | Vultr São Paulo ~$30/mo, in-place resize | Cheaper than Oracle PAYG (~$55/mo for 4/24) |
-| Monthly cost | **$0** | |
+| Monthly cost | **$0/month** — Pay-As-You-Go tenancy inside Always Free allowances | $1 budget alert as the tripwire |
 
 ### Software
 
