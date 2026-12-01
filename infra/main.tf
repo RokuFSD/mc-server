@@ -86,6 +86,19 @@ resource "oci_core_default_security_list" "default" {
     protocol    = "all"
     destination = "0.0.0.0/0"
   }
+
+  # shortcut: friends without Tailscale join through the public Minecraft port;
+  # the in-game whitelist and online-mode are the guards, and ops still use the
+  # tailnet for SSH. Remove this block to go back to tailnet-only.
+  ingress_security_rules {
+    protocol = "6" # TCP
+    source   = "0.0.0.0/0"
+
+    tcp_options {
+      min = 25575
+      max = 25575
+    }
+  }
 }
 
 resource "oci_core_instance" "mc" {
@@ -133,9 +146,11 @@ resource "oci_core_instance" "mc" {
       error_message = "No Ubuntu LTS image was found in this region; set image_ocid to a specific image."
     }
 
-    # The AD is only a launch-time choice. Once the box exists, no apply may
-    # plan a replacement just because the index rotated.
-    ignore_changes = [availability_domain]
+    # The AD and the launch metadata (cloud-init user_data + the one-use
+    # tailscale key) are launch-time choices. Once the box exists, no apply may
+    # plan a replacement just because the repo's boot config moved on;
+    # make destroy && make apply is the deliberate rebuild path.
+    ignore_changes = [availability_domain, metadata]
   }
 }
 

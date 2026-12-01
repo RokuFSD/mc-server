@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Paper restart at 06:00 Buenos Aires time
+
+[Timer]
+# The box runs UTC; 09:00 UTC is 06:00 ART, before anyone logs on.
+# Persistent=true runs a missed restart after the next boot.
+OnCalendar=*-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

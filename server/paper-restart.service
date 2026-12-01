@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart the Minecraft Paper server to reclaim heap
+
+[Service]
+Type=oneshot
+# A fresh JVM clears heap fragmentation and leaks; the unit's own
+# Restart=always brings the game back within RestartSec.
+ExecStart=/usr/bin/systemctl restart paper.service

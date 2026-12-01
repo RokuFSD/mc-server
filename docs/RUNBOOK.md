@@ -74,6 +74,11 @@ billing relationship, not a new set of limits: the free ARM compute, memory
 and block-storage allowances keep working exactly as before, and a resource
 inside the allowance keeps billing $0.
 
+**Idle reclamation stops applying.** OCI only reclaims idle *Always Free*
+instances, and its reclamation notice names the PAYG conversion as the way to
+keep an idle instance running. That is why no CPU-holding service is installed
+on the box: an idle server may sit untouched for a week without being stopped.
+
 ### Create the $1 budget tripwire
 
 **OCI has no hard spending cap.** Nothing in the platform stops spending at
@@ -418,7 +423,7 @@ The deploy copies the changed files, reloads systemd, and restarts the service.
 
 # Accepted risks
 
-This plan is designed to stay inside OCI Always Free limits. That means three
+This plan is designed to stay inside OCI Always Free limits. That means two
 risks are accepted, not solved.
 
 ## No automated backups
@@ -436,18 +441,6 @@ ssh ubuntu@mc-box.<your-tailnet>.ts.net sudo systemctl start paper.service
 The world is `hearth` (`level-name` in `server/server.properties`) under
 `/opt/minecraft/paper`. That copy is the only backup mechanism; if the world is
 corrupted and you did not make one, it is gone.
-
-## Idle-reclamation guard
-
-The idle-reclamation guard is the `idle-guard.service` unit. It runs a
-low-priority busy loop so OCI does not reclaim the Always Free instance for
-being idle. The unit runs:
-
-```bash
-nice -n 19 python3 -c "while True: pass"
-```
-with `Restart=always`. Do not disable this unit. If you do, OCI may terminate
-or reclaim the idle instance.
 
 ## Permanent home region
 

@@ -8,6 +8,11 @@
 
 preserve_hostname: false
 
+# This image's cloud.cfg runs write_files before users, and write_files aborts
+# on an unknown owner — so the minecraft user must exist before any module.
+bootcmd:
+  - id -u minecraft >/dev/null 2>&1 || useradd --system --home-dir /opt/minecraft --shell /usr/sbin/nologin minecraft
+
 package_update: true
 
 users:
@@ -15,6 +20,13 @@ users:
     system: true
     shell: /usr/sbin/nologin
     lock_passwd: true
+  - name: ubuntu
+    gecos: Ubuntu operator
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFEkpx+e9r1yOX6wnwT4mYgqrXM42YMM9fqYcxbpd1yL emilianordx@gmail.com
 
 write_files:
   - path: /etc/systemd/system/paper.service
@@ -41,21 +53,35 @@ write_files:
 
       [Install]
       WantedBy=multi-user.target
-  - path: /etc/systemd/system/idle-guard.service
+  - path: /etc/systemd/system/paper-restart.service
     owner: root:root
     permissions: "0644"
     content: |
       [Unit]
-      Description=Idle guard CPU holder
+      Description=Restart the Minecraft Paper server to reclaim heap
 
       [Service]
-      Type=simple
-      ExecStart=/usr/bin/nice -n 19 /usr/bin/python3 -c "while True: pass"
-      Restart=always
-      RestartSec=10
+      Type=oneshot
+      # A fresh JVM clears heap fragmentation and leaks; the unit's own
+      # Restart=always brings the game back within RestartSec.
+      ExecStart=/usr/bin/systemctl restart paper.service
+
+  - path: /etc/systemd/system/paper-restart.timer
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Nightly Paper restart at 06:00 Buenos Aires time
+
+      [Timer]
+      # The box runs UTC; 09:00 UTC is 06:00 ART, before anyone logs on.
+      # Persistent=true runs a missed restart after the next boot.
+      OnCalendar=*-*-* 09:00:00
+      Persistent=true
 
       [Install]
-      WantedBy=multi-user.target
+      WantedBy=timers.target
+
   - path: /opt/minecraft/paper/aikar-flags.txt
     owner: minecraft:minecraft
     permissions: "0644"
@@ -153,19 +179,26 @@ runcmd:
     PY
     chmod 600 /run/mc-tailscale-authkey
     curl -fsSL https://tailscale.com/install.sh | sh
-    # Logins are authenticated by tailnet identity, so no key is installed on
-    # the box at all; the operator logs in as the image's ubuntu user.
-    tailscale up --authkey "$(cat /run/mc-tailscale-authkey)" --ssh \
+    # shortcut: tailscale SSH denies nonexistent local users with a misleading
+    # "policy does not permit" error, and users: above suppresses the image's
+    # default user — so the operator key is installed at user-creation time and
+    # access is plain sshd over the tailnet; no ingress rules exist either way.
+    tailscale up --authkey "$(cat /run/mc-tailscale-authkey)" \
       --hostname "$(cat /run/mc-tailscale-hostname)"
     rm -f /run/mc-tailscale-authkey
+    systemctl enable --now ssh
   - |
     set -e
     install -d -m 755 /etc/apt/keyrings
     python3 - <<'PY'
     import urllib.request
-    urllib.request.urlretrieve(
+    # Adoptium's CDN 403s urllib's default User-Agent, same as the Paper CDN.
+    request = urllib.request.Request(
         "https://packages.adoptium.net/artifactory/api/gpg/key/public",
-        "/etc/apt/keyrings/adoptium.asc",
+        headers={"User-Agent": "mc-server-bootstrap"},
+    )
+    open("/etc/apt/keyrings/adoptium.asc", "wb").write(
+        urllib.request.urlopen(request).read()
     )
     PY
     chmod 644 /etc/apt/keyrings/adoptium.asc
@@ -206,10 +239,8 @@ runcmd:
     PY
     chown -R minecraft:minecraft /opt/minecraft
     systemctl daemon-reload
-    # Idle guard first: the reclaim protection must be up even if Paper fails to start.
-    systemctl enable idle-guard.service
-    systemctl restart idle-guard.service
     systemctl enable paper.service
+    systemctl enable paper-restart.timer
     systemctl restart paper.service
   - |
     # Compatibility is proven by the server, not by upstream metadata: wait for

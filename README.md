@@ -51,9 +51,10 @@ Constraints that shaped every decision:
 
 ### Two Oracle traps, closed
 
-1. **Idle reclamation** (7 days with CPU p95 < 20% *and* network < 20% *and* memory < 20%) deletes the
-   instance. `-XX:+AlwaysPreTouch` parks memory at ~35%. The `idle-guard.service` busy loop keeps CPU
-   high as a second layer. Either one alone breaks the AND.
+1. **Idle reclamation** (7 days with CPU p95 < 20% *and* network < 20% *and* memory < 20%) applies to
+   Always Free tenancies only; Oracle's own reclamation notice names the Pay-As-You-Go conversion as the
+   way to keep an idle instance running. The plan is PAYG, so no CPU-holding loop ships (the old
+   `nice -n 19` busy loop cost a whole core for nothing).
 2. **"Out of host capacity"** in São Paulo. Retried by looping `tofu apply`; fallback to
    1 OCPU / 6 GB, which is still 50% more than Minecraft needs.
 

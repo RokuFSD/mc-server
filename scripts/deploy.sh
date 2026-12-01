@@ -48,18 +48,20 @@ CONFIG_RSYNC=(rsync "${RSYNC_BASE[@]}" --chown=minecraft:minecraft
               --exclude '*.service' --exclude 'cloud-init.yaml'
               "server/" "${TARGET}:${REMOTE_DIR}/")
 UNIT_RSYNC=(rsync "${RSYNC_BASE[@]}" --chown=root:root --chmod=0644
-            --include '*.service' --exclude '*'
+            --include '*.service' --include '*.timer' --exclude '*'
             "server/" "${TARGET}:${UNIT_DIR}/")
 REACH=(ssh "${SSH_OPTS[@]}" "${TARGET}" echo OK)
 SUDO=(ssh "${SSH_OPTS[@]}" "${TARGET}" sudo -n)
 SUDO_CHECK=("${SUDO[@]}" true)
 RELOAD=("${SUDO[@]}" systemctl daemon-reload)
+# Idempotent: activates the nightly RAM-reclaim timer on first deploy.
+TIMER_ON=("${SUDO[@]}" systemctl enable --now paper-restart.timer)
 RESTART=("${SUDO[@]}" systemctl restart "${SERVICE}")
 STATUS=("${SUDO[@]}" systemctl status "${SERVICE}" --no-pager)
 
 if [ "$DRY_RUN" = "1" ]; then
     printf '%s\n' "${REACH[*]}" "${SUDO_CHECK[*]}" "${CONFIG_RSYNC[*]}" \
-        "${UNIT_RSYNC[*]}" "${RELOAD[*]}" "${RESTART[*]}" "${STATUS[*]}"
+        "${UNIT_RSYNC[*]}" "${RELOAD[*]}" "${TIMER_ON[*]}" "${RESTART[*]}" "${STATUS[*]}"
     exit 0
 fi
 
@@ -80,6 +82,7 @@ echo "--- changed files ---"
 # state and the restart result are what the operator needs to fix it.
 rc=0
 "${RELOAD[@]}" || rc=$?
+"${TIMER_ON[@]}" || rc=$?
 "${RESTART[@]}" || rc=$?
 echo "--- service state ---"
 "${STATUS[@]}" || rc=$(( rc ? rc : 1 ))

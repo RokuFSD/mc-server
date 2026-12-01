@@ -461,7 +461,7 @@ def check_infra():
             tracked_files.append(p)
 
     for p in tracked_files:
-        if p.resolve() == test_file:
+        if p.resolve() == test_file or not p.exists():
             continue
         if any(part in (".workflow", "docs") for part in p.parts):
             # docs/ is prose: it has to name the OCI config fields the operator
@@ -575,13 +575,23 @@ def check_network():
             rule_body = body[start + 1 : end]
             direction = rule_header.group(2)
             if direction == "ingress":
-                # No ingress at all: the tailnet is the perimeter. An
-                # expression-valued source (local.x, a variable) would slip past
-                # any literal-CIDR comparison, so the rule's presence is the bug.
+                # The tailnet is the perimeter for ops; the public Minecraft
+                # port is the one deliberate hole for no-Tailscale friends.
+                # Whitelist + online-mode guard it, and only tcp/25575 may be
+                # open: any other ingress rule (or a non-literal source) is the
+                # bug an expression-valued source would hide from CIDR checks.
+                proto = re.search(r'protocol\s*=\s*"([^"]+)"', rule_body)
+                ports = re.search(r'min\s*=\s*(\d+)\s*\n\s*max\s*=\s*(\d+)', rule_body)
+                src = re.search(r'source\s*=\s*"([^"]+)"', rule_body)
+                ok = (
+                    proto and proto.group(1) == "6"
+                    and ports and ports.group(1) == "25575" and ports.group(2) == "25575"
+                    and src and src.group(1) == "0.0.0.0/0"
+                )
                 expect(
                     "infra/main.tf",
-                    False,
-                    f"{res_type} must declare no ingress rules; found {rule_body.strip()[:60]!r}",
+                    ok,
+                    f"{res_type} ingress must be exactly tcp/25575 from 0.0.0.0/0; found {rule_body.strip()[:80]!r}",
                 )
             else:
                 dest_match = re.search(r'destination\s*=\s*"([^"]+)"', rule_body)
@@ -1072,11 +1082,18 @@ def check_bootstrap():
                        f"java -version reporting {fake} must exit {expected}, "
                        f"got {result.returncode}: {result.stderr.strip()[:120]}")
 
-    # Reachability: no SSH key and no ingress rule, so the box must join the
-    # tailnet itself on first boot and accept logins by identity.
+    # Reachability: no ingress rule, so the box must join the tailnet itself on
+    # first boot. Access is plain sshd over the tailnet: tailscale SSH denies
+    # nonexistent local users with a misleading "policy does not permit" error,
+    # and users: suppresses the image default user, so the operator key is
+    # installed at user-creation time instead.
     expect("server/cloud-init.yaml",
-           re.search(r"tailscale up --authkey[^\n]*--ssh", runcmd_text) is not None,
-           "must join the tailnet with Tailscale SSH enabled: there is no key and no open port")
+           re.search(r"tailscale up --authkey", runcmd_text) is not None,
+           "must join the tailnet on first boot: there is no other way in")
+    expect("server/cloud-init.yaml",
+           re.search(r"[- ]name: ubuntu\n", text) is not None
+           and "ssh_authorized_keys:" in text,
+           "must create the ubuntu operator with the ssh key: image default user is suppressed")
 
     # Memory-parking JVM flag.
     expect("server/cloud-init.yaml",
@@ -1331,15 +1348,12 @@ def check_gameconfig_plugins():
 
 @group("units")
 def check_units():
-    """Verify the systemd units for Paper and the idle guard."""
+    """Verify the systemd unit for Paper."""
     cloud_init_path = Path("server/cloud-init.yaml")
     paper_service_path = Path("server/paper.service")
-    idle_guard_service_path = Path("server/idle-guard.service")
 
     expect("server/paper.service", paper_service_path.exists(),
            "paper.service unit file must exist")
-    expect("server/idle-guard.service", idle_guard_service_path.exists(),
-           "idle-guard.service unit file must exist")
 
     expect("server/cloud-init.yaml", cloud_init_path.exists(),
            "cloud-init document must exist")
@@ -1393,14 +1407,8 @@ def check_units():
            "systemctl enable paper.service" in runcmd_text,
            "must enable paper.service so it starts at boot")
     expect("server/cloud-init.yaml",
-           "systemctl enable idle-guard.service" in runcmd_text,
-           "must enable idle-guard.service so it starts at boot")
-    expect("server/cloud-init.yaml",
            re.search(r"systemctl (?:start|restart) paper\.service", runcmd_text) is not None,
            "must start paper.service on first boot")
-    expect("server/cloud-init.yaml",
-           re.search(r"systemctl (?:start|restart) idle-guard\.service", runcmd_text) is not None,
-           "must start idle-guard.service on first boot")
 
     if not paper_service_path.exists():
         return
@@ -1501,38 +1509,6 @@ def check_units():
                 expect("server/paper.json",
                        sha256 in url,
                        "URL must be content-addressed by the same sha256, so the pin cannot point elsewhere")
-
-    if not idle_guard_service_path.exists():
-        return
-    idle_text = idle_guard_service_path.read_text()
-    idle_sections = _parse_ini_sections(idle_text)
-
-    expect("server/idle-guard.service",
-           "Unit" in idle_sections and "Service" in idle_sections and "Install" in idle_sections,
-           "must contain [Unit], [Service] and [Install] sections")
-    if "Service" in idle_sections:
-        svc = idle_sections["Service"]
-        exec_start = svc.get("ExecStart", "")
-        expect("server/idle-guard.service",
-               "nice -n 19" in exec_start,
-               f"ExecStart must run nice -n 19, got {exec_start!r}")
-        expect("server/idle-guard.service",
-               svc.get("Restart") == "always",
-               "Service must use Restart=always")
-        restart_sec = svc.get("RestartSec")
-        try:
-            restart_sec_ok = restart_sec is not None and float(restart_sec) > 0
-        except (TypeError, ValueError):
-            restart_sec_ok = False
-        expect("server/idle-guard.service",
-               restart_sec_ok,
-               f"Service must set a non-zero RestartSec, got {restart_sec!r}")
-    if "Install" in idle_sections:
-        install = idle_sections["Install"]
-        expect("server/idle-guard.service",
-               install.get("WantedBy") == "multi-user.target",
-               "Install must set WantedBy=multi-user.target")
-
 
 @group("compat")
 def check_compat():
@@ -1668,16 +1644,13 @@ def check_compat():
 def check_units_lint():
     """Reject non-systemd syntax and paths the bootstrap does not create."""
     paper_service_path = Path("server/paper.service")
-    idle_guard_service_path = Path("server/idle-guard.service")
     cloud_init_path = Path("server/cloud-init.yaml")
 
     expect("server/paper.service", paper_service_path.exists(),
            "paper.service unit file must exist")
-    expect("server/idle-guard.service", idle_guard_service_path.exists(),
-           "idle-guard.service unit file must exist")
     expect("server/cloud-init.yaml", cloud_init_path.exists(),
            "cloud-init document must exist")
-    if not (paper_service_path.exists() and idle_guard_service_path.exists() and cloud_init_path.exists()):
+    if not (paper_service_path.exists() and cloud_init_path.exists()):
         return
 
     allowed_directives = {
@@ -1711,7 +1684,6 @@ def check_units_lint():
 
     sections = {
         "server/paper.service": _parse_ini_sections(paper_service_path.read_text()),
-        "server/idle-guard.service": _parse_ini_sections(idle_guard_service_path.read_text()),
     }
 
     # Binaries the base image need not ship: first boot must install the package.
@@ -2061,13 +2033,19 @@ def check_deploy_run():
                any(line.startswith("rsync") and ":/opt/minecraft/paper" in line for line in calls_made),
                f"REMOTE_DIR must not override the unit's WorkingDirectory, got {calls_made}")
 
-        # `make ssh` opens a shell; it must never deploy.
+        # `make ssh` opens a shell; it must never deploy. The Makefile loads
+        # .env, whose DEPLOY_HOST overrides this harness value, so honor it.
         result, output, calls_made = run(["make", "ssh"])
+        active_host = "mc-box.tailnet.ts.net"
+        if Path(".env").exists():
+            m = re.search(r"^export DEPLOY_HOST=(\S+)", Path(".env").read_text(), re.M)
+            if m:
+                active_host = m.group(1)
         expect("Makefile [ssh]",
                result.returncode == 0,
                f"make ssh must exit 0 against a healthy host, got {result.returncode}: {output[:200]!r}")
         expect("Makefile [ssh]",
-               any(line.startswith("ssh") and "-t" in line and "ops@mc-box.tailnet.ts.net" in line
+               any(line.startswith("ssh") and "-t" in line and f"ops@{active_host}" in line
                    for line in calls_made),
                f"make ssh must open an ssh shell on DEPLOY_HOST, got {calls_made}")
         expect("Makefile [ssh]",
@@ -2656,7 +2634,6 @@ def check_docs():
         ("systemctl stop paper.service", "must name systemctl stop"),
         ("systemctl restart paper.service", "must name systemctl restart"),
         ("no automated backups", "must state there are no automated backups"),
-        ("idle-reclamation", "must name the idle-reclamation guard"),
         ("Vultr São Paulo", "must name the Vultr São Paulo exit"),
     ]
     for needle, message in checks:
