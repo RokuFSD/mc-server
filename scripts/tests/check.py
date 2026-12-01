@@ -1156,8 +1156,8 @@ def check_gameconfig():
                 props[key.strip()] = value.strip()
 
         expect("server/server.properties",
-               props.get("view-distance") == "8",
-               "view-distance must be 8")
+               props.get("view-distance") == "16",
+               "view-distance must be 16")
         expect("server/server.properties",
                props.get("max-players") == "4",
                "max-players must be 4")
