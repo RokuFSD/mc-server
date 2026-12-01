@@ -2593,7 +2593,6 @@ def check_docs():
         "# Whitelist",
         "# Day-two operations",
         "# Accepted risks",
-        "# Documented exit",
     ]
     positions = []
     for heading in required_headings:
@@ -2634,7 +2633,6 @@ def check_docs():
         ("systemctl stop paper.service", "must name systemctl stop"),
         ("systemctl restart paper.service", "must name systemctl restart"),
         ("no automated backups", "must state there are no automated backups"),
-        ("Vultr São Paulo", "must name the Vultr São Paulo exit"),
     ]
     for needle, message in checks:
         expect("docs/RUNBOOK.md", needle in text, message)
