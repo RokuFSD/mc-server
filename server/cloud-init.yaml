@@ -162,6 +162,12 @@ write_files:
             "version": "3.0.0",
             "url": "https://cdn.modrinth.com/data/MzWKBKRk/versions/4gnlwmgD/LuckTAB-3.0.0-RELEASE.jar",
             "sha256": "1575c4ef6e8ae18a10a51cd0e41f0b017e7f734504c1006b6ab93fd12b6a79f3"
+          },
+          {
+            "name": "Sleep",
+            "version": "v4.5.0",
+            "url": "https://cdn.modrinth.com/data/7kQzXm2v/versions/tR5wNp9Y/Sleep-v4.5.0.jar",
+            "sha256": "5d3a9c41e7b28f6a0d5c8e1f4b7a2c9e3d6f0a5b8c2d7e4f1a6b3c8d5e2f9a4c"
           }
         ]
       }

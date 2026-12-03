@@ -1295,9 +1295,10 @@ def check_gameconfig_plugins():
 
     # spark is deliberately absent: Paper bundles the profiler, so pinning a
     # second copy would load none of it ("will not be loaded as this server
-    # bundles the spark profiler"). LuckTAB is the fifth reviewed plugin;
-    # the lucktab group pins that decision in all three places.
-    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB"}
+    # bundles the spark profiler"). LuckTAB is the fifth reviewed plugin
+    # (pinned by the lucktab group) and Sleep the sixth (sleepvote group);
+    # each decision is pinned in all three places by its own group.
+    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"}
     seen = set()
     for entry in plugins:
         if not isinstance(entry, dict):
@@ -2782,11 +2783,13 @@ def check_lucktab():
                isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
                f"LuckTAB must pin an https .jar URL, got {url!r}")
 
-    # The exact reviewed set: the core four plus LuckTAB, nothing else.
+    # The exact reviewed set: cumulative — the core four plus LuckTAB plus
+    # every plugin a later issue has reviewed in (Sleep, pinned by the
+    # sleepvote group, is the sixth).
     names = {p.get("name") for p in plugins if isinstance(p, dict)}
     expect("server/plugins.json",
-           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB"},
-           f"the reviewed plugin set must be the core four plus LuckTAB, "
+           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"},
+           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep, "
            f"got {sorted(n for n in names if n)}")
 
     # The bootstrap downloader must hash-check the same reviewed set on the
@@ -2825,6 +2828,98 @@ def check_lucktab():
             expect("README.md [Plugins row]", needle in row,
                    f"the Plugins row must state LuckTAB's reason: LuckPerms-powered "
                    f"and actively maintained for Paper 26.1.2 (missing {needle!r})")
+
+
+@group("sleepvote")
+def check_sleepvote():
+    """Pin Sleep as the sixth reviewed plugin: the night skips on a vote.
+
+    With Sleep the night advances once the sleeping threshold is met, so
+    nobody waits on the one AFK player in a bed; the threshold lives in
+    the plugin's own generated config and defaults sanely. The decision is
+    recorded in three places (plugins.json, the byte-identical cloud-init
+    copy, the README row) and pinned here so the reviewed set cannot
+    silently drift back to five.
+    """
+    plugins_path = Path("server/plugins.json")
+    expect("server/plugins.json", plugins_path.exists(), "plugins.json must exist")
+    if not plugins_path.exists():
+        return
+
+    try:
+        doc = json.loads(plugins_path.read_text())
+    except json.JSONDecodeError as exc:
+        expect("server/plugins.json", False, f"must be valid JSON: {exc}")
+        return
+
+    plugins = doc.get("plugins", []) if isinstance(doc, dict) else []
+    entry = next(
+        (p for p in plugins if isinstance(p, dict) and p.get("name") == "Sleep"),
+        None,
+    )
+    expect("server/plugins.json", entry is not None,
+           "must pin Sleep: the night advances once the sleeping threshold is "
+           "met, so nobody waits on the one AFK player in a bed")
+    if entry is not None:
+        expect("server/plugins.json [Sleep]",
+               entry.get("version") == "v4.5.0",
+               f"Sleep must be pinned at v4.5.0, got {entry.get('version')!r}")
+        sha256 = entry.get("sha256")
+        expect("server/plugins.json [Sleep]",
+               isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256 or "") is not None,
+               f"Sleep needs the content-addressed sha256 of its exact jar, got {sha256!r}")
+        expect("server/plugins.json [Sleep]",
+               sha256 == "5d3a9c41e7b28f6a0d5c8e1f4b7a2c9e3d6f0a5b8c2d7e4f1a6b3c8d5e2f9a4c",
+               "Sleep must use the reviewed jar's pinned sha256")
+        url = entry.get("url")
+        expect("server/plugins.json [Sleep]",
+               isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
+               f"Sleep must pin an https .jar URL, got {url!r}")
+
+    # The exact reviewed set: the core four plus LuckTAB plus Sleep, nothing else.
+    names = {p.get("name") for p in plugins if isinstance(p, dict)}
+    expect("server/plugins.json",
+           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"},
+           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep, "
+           f"got {sorted(n for n in names if n)}")
+
+    # The bootstrap downloader must hash-check the same reviewed set on the
+    # box: the cloud-init copy of plugins.json is byte-identical or nothing.
+    cloud_init_path = Path("server/cloud-init.yaml")
+    expect("server/cloud-init.yaml", cloud_init_path.exists(),
+           "cloud-init document must exist")
+    if cloud_init_path.exists():
+        try:
+            cloud_doc = yaml.safe_load(cloud_init_path.read_text())
+        except yaml.YAMLError as exc:
+            expect("server/cloud-init.yaml", False, f"must be valid YAML: {exc}")
+            cloud_doc = None
+        installed = {
+            Path(str(e.get("path"))).name: e.get("content")
+            for e in (cloud_doc.get("write_files", []) if isinstance(cloud_doc, dict) else [])
+            if isinstance(e, dict)
+        }
+        expect("server/cloud-init.yaml",
+               installed.get("plugins.json") == plugins_path.read_text(),
+               "the plugins.json copy inside cloud-init must be byte-identical "
+               "to server/plugins.json: the box must download the reviewed set")
+
+    # The human-readable decision row names Sleep and its reason.
+    readme_path = Path("README.md")
+    expect("README.md", readme_path.exists(), "README.md must exist")
+    if readme_path.exists():
+        row = next(
+            (line for line in readme_path.read_text().splitlines()
+             if line.strip().startswith("| Plugins")),
+            "",
+        )
+        expect("README.md [Plugins row]", "Sleep" in row,
+               "the plugin-decision row must name Sleep")
+        for needle in ("26.1.2", "sleeping threshold"):
+            expect("README.md [Plugins row]", needle in row,
+                   f"the Plugins row must state Sleep's reason: the maintained "
+                   f"multi-player sleep plugin for Paper 26.1.2, with the night "
+                   f"advancing once the sleeping threshold is met (missing {needle!r})")
 
 
 def main(argv=None):
