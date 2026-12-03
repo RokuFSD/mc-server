@@ -287,8 +287,10 @@ make deploy
 
 `make deploy` runs `scripts/deploy.sh`: it checks the host answers, checks
 passwordless `sudo -n`, copies `server/` to `/opt/minecraft/paper`, installs the
-systemd units to `/etc/systemd/system`, reloads systemd and restarts
-`paper.service`.
+systemd units to `/etc/systemd/system`, downloads any missing or changed plugin
+jars from `server/plugins.json` and verifies each SHA-256, then reloads systemd
+and restarts `paper.service`. Use `make deploy` after adding or changing a
+plugin; no manual bootstrap command is needed.
 
 ## How you know the deploy finished
 

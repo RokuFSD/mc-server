@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -1887,6 +1888,9 @@ def check_deploy():
            re.search(r"rsync\s+.*:/etc/systemd/system", output) is not None,
            "dry-run must print the rsync that installs the units into /etc/systemd/system")
     expect("scripts/deploy.sh [dry-run]",
+           "-u minecraft python3 - < scripts/install_plugins.py" in output,
+           "dry-run must print the hash-checked plugin installer step")
+    expect("scripts/deploy.sh [dry-run]",
            "daemon-reload" in output,
            "dry-run must print the daemon-reload the unit install needs")
     expect("scripts/deploy.sh [dry-run]",
@@ -1898,6 +1902,49 @@ def check_deploy():
     expect("scripts/deploy.sh [dry-run]",
            "rm -rf" not in output,
            "dry-run must not contain an rm -rf command")
+
+
+@group("plugin-installer")
+def check_plugin_installer():
+    """Install pinned plugin bytes, skip matching jars, and preserve jars on bad downloads."""
+    path = Path("scripts/install_plugins.py")
+    expect(str(path), path.exists(), "plugin installer must exist")
+    if not path.exists():
+        return
+
+    namespace = runpy.run_path(str(path))
+    install = namespace["install_plugins"]
+    payload = b"reviewed plugin jar"
+    sha256 = hashlib.sha256(payload).hexdigest()
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        (base / "plugins.json").write_text(json.dumps({"plugins": [{
+            "name": "LuckTAB", "version": "3.0.0",
+            "url": "https://example.test/LuckTAB.jar", "sha256": sha256,
+        }]}))
+        downloads = []
+        install(base, lambda url: downloads.append(url) or payload)
+        jar = base / "plugins" / "LuckTAB.jar"
+        expect("scripts/install_plugins.py", jar.read_bytes() == payload,
+               "must install the downloaded jar after its hash matches")
+
+        def unexpected_download(_url):
+            raise AssertionError("unexpected download")
+
+        install(base, unexpected_download)
+        expect("scripts/install_plugins.py", len(downloads) == 1,
+               "must skip downloading a jar whose hash already matches")
+
+        jar.write_bytes(b"old jar")
+        failure = ""
+        try:
+            install(base, lambda _url: b"tampered jar")
+        except SystemExit as exc:
+            failure = str(exc)
+        expect("scripts/install_plugins.py", "sha256" in failure,
+               "must reject a download whose content hash does not match the pin")
+        expect("scripts/install_plugins.py", jar.read_bytes() == b"old jar",
+               "must preserve the existing jar when a download fails verification")
 
 
 @group("deploy-run")
@@ -1970,6 +2017,7 @@ def check_deploy_run():
             "sudo check": index(lambda l: l.startswith("ssh") and "sudo -n true" in l),
             "config rsync": index(lambda l: l.startswith("rsync") and ":/opt/minecraft/paper" in l),
             "unit rsync": index(lambda l: l.startswith("rsync") and ":/etc/systemd/system" in l),
+            "plugin install": index(lambda l: l.startswith("ssh") and "sudo -n -u minecraft python3 -" in l),
             "daemon-reload": index(lambda l: "daemon-reload" in l),
             "restart": index(lambda l: "systemctl restart" in l),
             "status": index(lambda l: "systemctl status" in l),
@@ -1979,7 +2027,8 @@ def check_deploy_run():
                    f"deploy must actually run the {name} step; calls were {calls_made}")
 
         ordering = [steps[name] for name in ("reachability", "sudo check", "config rsync",
-                                            "unit rsync", "daemon-reload", "restart", "status")]
+                                            "unit rsync", "plugin install", "daemon-reload",
+                                            "restart", "status")]
         expect("scripts/deploy.sh [run]",
                ordering == sorted(ordering),
                f"deploy steps must run in order, got {ordering}")
@@ -2623,6 +2672,7 @@ def check_docs():
         ("tofu -chdir=infra output", "must name the tofu output command"),
         ("public_ip", "must cite the public_ip output"),
         ("make deploy", "must name the make deploy command"),
+        ("no manual bootstrap command", "must make plugin installs part of normal deploy"),
         ("make console", "must name the command that opens the server console"),
         ("Chunky", "must mention Chunky pregeneration"),
         ("chunky progress", "must check progress with chunky progress"),
@@ -2724,6 +2774,9 @@ def check_lucktab():
         expect("server/plugins.json [LuckTAB]",
                isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256 or "") is not None,
                f"LuckTAB needs the content-addressed sha256 of its exact jar, got {sha256!r}")
+        expect("server/plugins.json [LuckTAB]",
+               sha256 == "1575c4ef6e8ae18a10a51cd0e41f0b017e7f734504c1006b6ab93fd12b6a79f3",
+               "LuckTAB must use the reviewed jar's pinned sha256")
         url = entry.get("url")
         expect("server/plugins.json [LuckTAB]",
                isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),

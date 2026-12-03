@@ -54,6 +54,7 @@ REACH=(ssh "${SSH_OPTS[@]}" "${TARGET}" echo OK)
 SUDO=(ssh "${SSH_OPTS[@]}" "${TARGET}" sudo -n)
 SUDO_CHECK=("${SUDO[@]}" true)
 RELOAD=("${SUDO[@]}" systemctl daemon-reload)
+INSTALL_PLUGINS=("${SUDO[@]}" -u minecraft python3 -)
 # Idempotent: activates the nightly RAM-reclaim timer on first deploy.
 TIMER_ON=("${SUDO[@]}" systemctl enable --now paper-restart.timer)
 RESTART=("${SUDO[@]}" systemctl restart "${SERVICE}")
@@ -61,7 +62,8 @@ STATUS=("${SUDO[@]}" systemctl status "${SERVICE}" --no-pager)
 
 if [ "$DRY_RUN" = "1" ]; then
     printf '%s\n' "${REACH[*]}" "${SUDO_CHECK[*]}" "${CONFIG_RSYNC[*]}" \
-        "${UNIT_RSYNC[*]}" "${RELOAD[*]}" "${TIMER_ON[*]}" "${RESTART[*]}" "${STATUS[*]}"
+        "${UNIT_RSYNC[*]}" "${INSTALL_PLUGINS[*]} < scripts/install_plugins.py" \
+        "${RELOAD[*]}" "${TIMER_ON[*]}" "${RESTART[*]}" "${STATUS[*]}"
     exit 0
 fi
 
@@ -77,6 +79,8 @@ fi
 echo "--- changed files ---"
 "${CONFIG_RSYNC[@]}"
 "${UNIT_RSYNC[@]}"
+echo "--- install hash-pinned plugins ---"
+"${INSTALL_PLUGINS[@]}" < scripts/install_plugins.py
 
 # Report the outcome even when the new configuration stops the service: the
 # state and the restart result are what the operator needs to fix it.
