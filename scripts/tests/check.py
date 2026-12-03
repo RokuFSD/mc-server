@@ -2831,6 +2831,28 @@ def check_lucktab():
                    f"the Plugins row must state LuckTAB's reason: LuckPerms-powered "
                    f"and actively maintained for Paper 26.1.2 (missing {needle!r})")
 
+    # The tab-list config is tracked, not plugin-generated: deploy ships it, so
+    # no placeholder branding above the players and no permanent sidebar HUD.
+    config_path = Path("server/plugins/LuckTAB/config.yml")
+    expect("server/plugins/LuckTAB/config.yml", config_path.exists(),
+           "the tab-list config must be tracked so make deploy ships it")
+    if config_path.exists():
+        try:
+            cfg = yaml.safe_load(config_path.read_text()) or {}
+        except yaml.YAMLError as exc:
+            cfg = {}
+            expect("server/plugins/LuckTAB/config.yml", False,
+                   f"must be valid YAML: {exc}")
+        design = (((cfg.get("header-footer") or {}).get("designs") or {})
+                  .get("default") or {})
+        header = "\n".join(str(line) for line in design.get("header") or [])
+        expect("server/plugins/LuckTAB/config.yml", "MyServer" not in header,
+               f"the tab list header must carry no placeholder branding, got {header!r}")
+        expect("server/plugins/LuckTAB/config.yml",
+               (cfg.get("scoreboard") or {}).get("enabled") is False,
+               "the sidebar must stay off: it is a permanent HUD on the right "
+               "of every player's screen")
+
 
 @group("sleepvote")
 def check_sleepvote():

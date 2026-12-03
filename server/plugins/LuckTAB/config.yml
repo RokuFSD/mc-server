@@ -1,0 +1,375 @@
+# ══════════════════════════════════════════════
+#  LuckTAB - config.yml
+#  Author: LucasTHCR | dc.gg/paperstream
+# ══════════════════════════════════════════════
+#
+#  ⚠️  SERVER SOFTWARE
+#  Paper → 100% features (hex, gradients, flicker-free scoreboard, hidden
+#          sidebar numbers, chat hover and click)
+#  Spigot → 90% features (scoreboard lines: legacy colors only, no chat
+#          hover/click, no hidden sidebar numbers)
+#  → papermc.io/downloads
+#
+#  ⚠️  /lucktab setprefix and /lucktab setsuffix write this file through Bukkit.
+#      That rewrites config.yml without these comments. Keep a copy if you
+#      want them back.
+#
+#  COLOR CODES
+#  Legacy   → &a &b &c &l &o &r etc.
+#  Hex      → &#RRGGBB                                [Paper only in scoreboard lines]
+#  Gradient → <gradient:#RRGGBB:#RRGGBB>text</gradient> [Paper only in scoreboard lines]
+#
+#  BUILT-IN PLACEHOLDERS
+#  %player%                - player name
+#  %world%                 - current world name
+#  %server_online%         - online player count
+#  %server_max_players%    - max player count
+#  %player_ping%           - ping in ms (plain number)
+#  %lucktab_ping_colored%  - ping colored green/yellow/red (thresholds below)
+#  %lucktab_ping_icon%     - ping symbol from the ping-icons section below
+#  %lucktab_tps%           - server TPS, one decimal (Paper; "-" on Spigot)
+#  %lucktab_tps_colored%   - TPS green/yellow/red at 19 and 15
+#  %lucktab_mspt%          - average milliseconds per tick (Paper)
+#  %lucktab_afk%           - the AFK tag, empty while the player is active
+#  %lucktab_badges%        - badges of every group the player is in
+#  %lucktab_platform%      - "Bedrock" for Geyser/Floodgate players, else "Java"
+#  %lucktab_rank%          - colored rank prefix
+#  %lucktab_prefix%        - same as %lucktab_rank%
+#  %lucktab_suffix%        - rank suffix
+#  %lucktab_color%         - rank name color
+#  %lucktab_rank_display%  - prefix + color + group name + suffix
+#  %lucktab_icon_<name>%   - an icon from the icons section below (:name: works too)
+#  %anim_<name>%           - the current frame of an animation defined below
+#  %chatPrefix%            - rank prefix (chat only)
+#  %chatSuffix%            - rank suffix (chat only)
+#  %chatBadges%            - badges (chat only)
+#
+#  PlaceholderAPI placeholders (e.g. %vault_eco_balance%) work everywhere
+#  if PlaceholderAPI is installed. LuckTAB also registers its own expansion,
+#  so other plugins can read %lucktab_prefix%, %lucktab_rank_display%,
+#  %lucktab_badges% and friends. Append _plain for a version without colors.
+#
+#  DISCORDSRV
+#  Put %lucktab_prefix% or %lucktab_rank_display% into the DiscordSRV chat
+#  formats (DiscordSRV config.yml → DiscordChatChannelMinecraftToDiscord…),
+#  and the Discord side shows the same ranks and colors as the tab list.
+#  This needs PlaceholderAPI.
+# ══════════════════════════════════════════════
+
+# Downloads a newer LuckTAB on its own and puts it in the update folder, it is applied at the
+# next restart. Off by default. A release build only looks at releases, a beta build at both.
+auto-update: false
+
+# Lets updates add new options to this file. Leave it alone.
+version: 4
+
+# ── Ping Colors ───────────────────────────────
+# Thresholds for %lucktab_ping_colored%
+# good   → green  (&a) - ping <= this value
+# medium → yellow (&e) - ping <= this value
+# above medium → red (&c)
+ping-colors:
+  good: 50
+  medium: 100
+
+# ── Ping Icons ────────────────────────────────
+# Symbol for %lucktab_ping_icon%, keyed by the highest ping it applies to.
+# The last entry is also used for everything above it.
+ping-icons:
+  50: "&a▌▌▌"
+  100: "&e▌▌&8▌"
+  300: "&c▌&8▌▌"
+
+# ── Icons ─────────────────────────────────────
+# Write :name: anywhere, in a LuckPerms prefix too, or %lucktab_icon_name% in a line, and it
+# turns into the symbol. Names without an icon stay as they are.
+#
+# AUTOMATIC: LuckTAB reads the glyphs from your resource pack, the picture name is the icon
+# name (rank_owner.png in the pack = :rank_owner:). It uses the pack from server.properties,
+# or set "pack" to a URL, a zip or a folder. Only pictures with exactly one character count.
+icons-auto:
+  enabled: true
+  pack: ""
+  # With ItemsAdder installed its font images (:name:) work through its API
+  itemsadder: true
+  # With Nexo or Oraxen installed their glyph ids work as :id:
+  nexo-oraxen: true
+
+# Own icons on top of that, they win over the pack. A resource pack glyph is its private use
+# character, e.g. "\uE001" (works in the default font).
+icons:
+  star: "&e★"
+  heart: "&c❤"
+  crown: "&6♛"
+  # rank_owner: "\uE001"
+
+# ── AFK ───────────────────────────────────────
+# Reads the AFK state from EssentialsX, CMI or Purpur, whichever is installed.
+# tag       → shown in front of the name, and used by %lucktab_afk%
+# gray-name → replaces the rank name color in the tab list while away
+# name-tag  → also shows the tag above the player's head
+afk:
+  enabled: true
+  tag: "&7[AFK] "
+  gray-name: true
+  gray-color: "&7"
+  name-tag: true
+
+# ── Prefix Source ────────────────────────────
+# lucktab    → prefixes are read from this config (default)
+# luckperms  → prefixes and suffixes are read directly from LuckPerms group meta
+#
+# Use /lucktab migrate to-luckperms   to push config prefixes into LuckPerms
+# Use /lucktab migrate from-luckperms to pull LuckPerms prefixes into this config
+prefix-source: lucktab
+
+# ── Animations ────────────────────────────────
+# Frame lists you can drop anywhere as %anim_<name>%.
+# interval → ticks per frame (20 ticks = 1 second)
+animations:
+  info:
+    interval: 100
+    frames:
+      - "&7Discord: &bdc.gg/paperstream"
+      - "&7Store: &bstore.example.net"
+      - "&7Vote for rewards: &b/vote"
+  title:
+    interval: 10
+    frames:
+      - "&f&lMyServer"
+      - "&7&lMyServer"
+
+# ── Tab-List ──────────────────────────────────
+tab-list:
+  # If true: players only see others from the same world in the tab list
+  show-only-same-world: false
+
+  # Text behind the player name in the tab list, e.g. the ping.
+  name-suffix: " &8· %lucktab_ping_icon% &7%player_ping%ms"
+
+  # Static info rows in the tab list. These are not real players, so they need
+  # ProtocolLib - without it the section is ignored.
+  fake-entries:
+    enabled: false
+    # top or bottom of the list
+    position: bottom
+    ping: 0
+    entries:
+      - "&8&m───────────────"
+      - "&bDiscord: &fdc.gg/paperstream"
+      - "&bStore: &fstore.example.net"
+
+# ── Chat Format ───────────────────────────────
+useChatFormat: true
+
+# Placeholders: %chatPrefix% %chatSuffix% %chatBadges% %playerName% %message%
+chatFormat: "%chatBadges%%chatPrefix%%playerName% &8» &7%message%"
+
+chat:
+  # Hover card on the player name. Paper only.
+  hover:
+    - "&7Rank: %lucktab_rank_display%"
+    - "&7World: &f%world%"
+    - "&7Ping: %lucktab_ping_colored%"
+    - ""
+    - "&8Click to message"
+  # Click action on the player name. Paper only.
+  # action: suggest_command, run_command, open_url or copy_to_clipboard
+  click:
+    action: suggest_command
+    value: "/msg %player% "
+  # Writing @Name highlights the name and pings that player.
+  mentions:
+    enabled: true
+    format: "&e@%player%&r"
+    sound: ENTITY_EXPERIENCE_ORB_PICKUP
+    volume: 1.0
+    pitch: 1.0
+    # Leave empty to let everyone mention.
+    permission: ""
+
+# ── Rank Prefixes ─────────────────────────────
+# Format: "luckperms_group;prefix;suffix;namecolor"
+# Suffix: leave empty → "group;prefix;;color"
+# Order:  TOP = highest priority
+#
+# Examples:
+#   Legacy   → "vip;&6[VIP] &7;;&6"
+#   Hex      → "admin;&#FF5555[Admin] &7;;&#FF5555"
+#   Gradient → "owner;<gradient:#FF0000:#FF7700>[Owner] </gradient>;;&#FF7700"
+prefixes:
+  - "owner;<gradient:#FF0000:#FF7700>[Owner] </gradient>;;&7"
+  - "admin;&#FF5555[Admin] &7;;&7"
+  - "mod;&#5555FF[Mod] &7;;&7"
+  - "vip;&6[VIP] &7;;&7"
+  - "default;&7[Player] &7;;&7"
+
+# ── Badges ────────────────────────────────────
+# A player is usually in more than one group, but only one of them wins the
+# prefix. Badges show the others. Format: "luckperms_group;badge"
+# Use them as %lucktab_badges% or %chatBadges%.
+badges:
+  separator: ""
+  groups:
+    - "owner;&c[Owner]&r "
+    - "donator;&e[Donator]&r "
+    - "youtube;&d[YT]&r "
+
+# ── Name Tags (above the head) ────────────────
+# visibility / collision: ALWAYS, NEVER, FOR_OTHER_TEAMS or FOR_OWN_TEAM
+# collision NEVER means players can walk through each other.
+nametags:
+  visibility: ALWAYS
+  collision: NEVER
+  hide-on-sneak: false
+  hidden-worlds: []
+  # Everyone with this permission has no name tag. Leave empty to disable.
+  hidden-permission: ""
+
+# ── Second line under the name ────────────────
+# Minecraft renders this slot as "<number> <title>", so the number has to come
+# from something numeric.
+# type: health       → the server keeps it in sync, shown as hearts
+# type: placeholder  → the number comes from "value", which must resolve to a number
+below-name:
+  enabled: false
+  type: health
+  title: "&c❤"
+  value: "%player_health%"
+
+# ── Header & Footer ───────────────────────────
+# Designs are picked by world, by permission and by platform:
+#   worlds:     [world_nether]   → only in these worlds
+#   permission: lucktab.staff    → only for players holding it
+#   platform:   bedrock          → only for Bedrock players (or: java)
+#   priority:   10               → breaks a tie between two matching designs
+# A design named after a world still works as before. "default" is the fallback.
+#
+# frames: instead of one header and footer, rotate through several of them.
+# frame-interval is in ticks (20 ticks = 1 second).
+header-footer:
+  enabled: true
+  frame-interval: 100
+  designs:
+    default:
+      # No branding: the tab list is the player list, nothing above it.
+      header:
+        - ""
+      footer:
+        - ""
+        - "&fOnline: &b%server_online%&7/&b%server_max_players%  &7| &fPing: %lucktab_ping_colored%"
+        - ""
+    # Example of a rotating header and footer:
+    # rotating:
+    #   permission: lucktab.rotating
+    #   frames:
+    #     - header: ["", "&b&lMyServer", ""]
+    #       footer: ["&7Discord: &fdc.gg/paperstream"]
+    #     - header: ["", "&b&lMyServer", ""]
+    #       footer: ["&7Store: &fstore.example.net"]
+    #
+    # Example world-specific design:
+    # world_nether:
+    #   header:
+    #     - ""
+    #     - "&4&l  The Nether  "
+    #     - ""
+    #   footer:
+    #     - "&fPing: %lucktab_ping_colored%"
+
+# ── Scoreboard Sidebar ────────────────────────
+# Designs are picked exactly like the header and footer designs above:
+# by world, by permission, by platform, and "default" as the fallback.
+scoreboard:
+  # The sidebar is a permanent HUD on the right of every screen; off.
+  enabled: false
+
+  # /lucktab toggle and the alias below let players hide their sidebar.
+  # The choice survives a rejoin.
+  toggle-enabled: true
+  toggle-command: sidebar
+  toggle-aliases:
+    - sb
+  toggle-message-shown: "&aScoreboard shown."
+  toggle-message-hidden: "&7Scoreboard hidden."
+
+  # Conditional lines: a line that contains a placeholder and ends up empty,
+  # "0" or "null" is dropped instead of leaving a gap. Lines without a
+  # placeholder - the empty spacers - always stay.
+  hide-empty-lines: true
+
+  # The red numbers on the right. Paper 1.20.4+ only.
+  hide-numbers: true
+
+  designs:
+    default:
+      # Title: hex and gradient work on Paper and Spigot
+      title: "<gradient:#FF0000:#FF7700>MyServer</gradient>"
+      # Lines: hex/gradient work on Paper only - use legacy on Spigot
+      lines:
+        - ""
+        - "&7Rank: %lucktab_rank%"
+        - "&7Ping: %lucktab_ping_colored%"
+        - ""
+        - "&7World: &f%world%"
+        - "&7Clan: &f%clan_name%"
+        - ""
+        - "&7Online: &f%server_online%&8/&f%server_max_players%"
+        - "%anim_info%"
+        - ""
+      # Optional: text instead of the red numbers, one per visible line.
+      # Paper 1.20.4+ only, and it overrides hide-numbers for these lines.
+      # numbers:
+      #   - ""
+      #   - "&8→"
+    # Example of a sidebar with pages. Each page replaces the lines, and may also set its own
+    # title and numbers. page-interval is in ticks, the pages change on their own.
+    # lobby:
+    #   title: "&6&lMyServer"
+    #   page-interval: 200
+    #   pages:
+    #     - lines: ["", "&7Rank: %lucktab_rank%", "&7Online: &f%server_online%", ""]
+    #     - title: "&b&lStats"
+    #       lines: ["", "&7Ping: %lucktab_ping_colored%", "&7TPS: %lucktab_tps_colored%", ""]
+    # Example of a staff-only scoreboard:
+    # staff:
+    #   permission: lucktab.staff
+    #   priority: 10
+    #   title: "&c&lStaff"
+    #   lines:
+    #     - ""
+    #     - "&7TPS: &f%server_tps_1%"
+    #     - "&7RAM: &f%server_ram_used%&8/&f%server_ram_max%MB"
+    #     - "&7Online: &f%server_online%"
+    #     - ""
+    # Example of a Bedrock-only scoreboard - the Bedrock sidebar is narrower:
+    # bedrock:
+    #   platform: bedrock
+    #   title: "&6&lMyServer"
+    #   lines:
+    #     - ""
+    #     - "&7Rank: %lucktab_rank%"
+    #     - "&7Online: &f%server_online%"
+    #     - ""
+    # Example world-specific scoreboard:
+    # world_nether:
+    #   title: "&4&lThe Nether"
+    #   lines:
+    #     - ""
+    #     - "&7Rank: %lucktab_rank%"
+
+# ── Bedrock (Geyser / Floodgate) ──────────────
+# Found automatically when Floodgate or Geyser-Spigot is installed.
+# Geyser turns every sidebar or name tag change into a rebuild on the Bedrock
+# side, so Bedrock players are refreshed on their own, slower interval.
+# Bedrock has no tab list header and footer - they are not sent at all.
+# Give Bedrock players a design of their own with "platform: bedrock".
+bedrock:
+  enabled: true
+  # Ticks between two sidebar and name tag updates (20 ticks = 1 second).
+  update-interval: 20
+  # false: gradients and %anim_...% stay on their first frame for Bedrock
+  # players. Every frame makes Geyser redraw the whole sidebar.
+  animations: false
+  # Fake tab rows show up as extra players with a skin on Bedrock.
+  fake-entries: false
