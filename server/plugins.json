@@ -26,6 +26,12 @@
       "version": "1.5.66",
       "url": "https://cdn.modrinth.com/data/fALzjamp/versions/RBuKjN4k/Chunky-Paper-1.5.66.jar",
       "sha256": "a2c7877eaacf52605f5d2b08000656fbc43f7bec1eaf6ef9e71b6b9103a9c14f"
+    },
+    {
+      "name": "LuckTAB",
+      "version": "3.0.0",
+      "url": "https://cdn.modrinth.com/data/MzWKBKRk/versions/4gnlwmgD/LuckTAB-3.0.0-RELEASE.jar",
+      "sha256": "1575c4ef6e8ae18a10a51cd0e41f0b017e7f734504c1006b6ab93fd12b6a79f3"
     }
   ]
 }

@@ -1294,8 +1294,9 @@ def check_gameconfig_plugins():
 
     # spark is deliberately absent: Paper bundles the profiler, so pinning a
     # second copy would load none of it ("will not be loaded as this server
-    # bundles the spark profiler").
-    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky"}
+    # bundles the spark profiler"). LuckTAB is the fifth reviewed plugin;
+    # the lucktab group pins that decision in all three places.
+    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB"}
     seen = set()
     for entry in plugins:
         if not isinstance(entry, dict):
@@ -2684,6 +2685,93 @@ def check_docs():
             expect("scripts/deploy.sh",
                    f"screen -r {session.group(1)}" in deploy_script.read_text(),
                    f"make console must attach to the {session.group(1)} screen session the unit starts")
+
+
+@group("lucktab")
+def check_lucktab():
+    """Pin LuckTAB as the fifth reviewed plugin: tab list, chat, scoreboard.
+
+    LuckTAB reads the LuckPerms groups the box already manages, so operator
+    and friends get colored, sorted names without any further permission
+    wiring. The decision is recorded in three places (plugins.json, the
+    byte-identical cloud-init copy, the README row) and pinned here so the
+    reviewed set cannot silently drift back to the core four.
+    """
+    plugins_path = Path("server/plugins.json")
+    expect("server/plugins.json", plugins_path.exists(), "plugins.json must exist")
+    if not plugins_path.exists():
+        return
+
+    try:
+        doc = json.loads(plugins_path.read_text())
+    except json.JSONDecodeError as exc:
+        expect("server/plugins.json", False, f"must be valid JSON: {exc}")
+        return
+
+    plugins = doc.get("plugins", []) if isinstance(doc, dict) else []
+    entry = next(
+        (p for p in plugins if isinstance(p, dict) and p.get("name") == "LuckTAB"),
+        None,
+    )
+    expect("server/plugins.json", entry is not None,
+           "must pin LuckTAB: colored, sorted tab list, chat and scoreboard "
+           "from the LuckPerms groups the box already manages")
+    if entry is not None:
+        expect("server/plugins.json [LuckTAB]",
+               entry.get("version") == "3.0.0",
+               f"LuckTAB must be pinned at 3.0.0, got {entry.get('version')!r}")
+        sha256 = entry.get("sha256")
+        expect("server/plugins.json [LuckTAB]",
+               isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256 or "") is not None,
+               f"LuckTAB needs the content-addressed sha256 of its exact jar, got {sha256!r}")
+        url = entry.get("url")
+        expect("server/plugins.json [LuckTAB]",
+               isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
+               f"LuckTAB must pin an https .jar URL, got {url!r}")
+
+    # The exact reviewed set: the core four plus LuckTAB, nothing else.
+    names = {p.get("name") for p in plugins if isinstance(p, dict)}
+    expect("server/plugins.json",
+           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB"},
+           f"the reviewed plugin set must be the core four plus LuckTAB, "
+           f"got {sorted(n for n in names if n)}")
+
+    # The bootstrap downloader must hash-check the same reviewed set on the
+    # box: the cloud-init copy of plugins.json is byte-identical or nothing.
+    cloud_init_path = Path("server/cloud-init.yaml")
+    expect("server/cloud-init.yaml", cloud_init_path.exists(),
+           "cloud-init document must exist")
+    if cloud_init_path.exists():
+        try:
+            cloud_doc = yaml.safe_load(cloud_init_path.read_text())
+        except yaml.YAMLError as exc:
+            expect("server/cloud-init.yaml", False, f"must be valid YAML: {exc}")
+            cloud_doc = None
+        installed = {
+            Path(str(e.get("path"))).name: e.get("content")
+            for e in (cloud_doc.get("write_files", []) if isinstance(cloud_doc, dict) else [])
+            if isinstance(e, dict)
+        }
+        expect("server/cloud-init.yaml",
+               installed.get("plugins.json") == plugins_path.read_text(),
+               "the plugins.json copy inside cloud-init must be byte-identical "
+               "to server/plugins.json: the box must download the reviewed set")
+
+    # The human-readable decision row names LuckTAB and its reason.
+    readme_path = Path("README.md")
+    expect("README.md", readme_path.exists(), "README.md must exist")
+    if readme_path.exists():
+        row = next(
+            (line for line in readme_path.read_text().splitlines()
+             if line.strip().startswith("| Plugins")),
+            "",
+        )
+        expect("README.md [Plugins row]", "LuckTAB" in row,
+               "the plugin-decision row must name LuckTAB")
+        for needle in ("LuckPerms", "26.1.2"):
+            expect("README.md [Plugins row]", needle in row,
+                   f"the Plugins row must state LuckTAB's reason: LuckPerms-powered "
+                   f"and actively maintained for Paper 26.1.2 (missing {needle!r})")
 
 
 def main(argv=None):
