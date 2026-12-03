@@ -422,10 +422,13 @@ here.
 
 ## Invite the bot
 
-4. Open **OAuth2 → URL Generator**, tick only the **bot** scope, then open
-the generated URL to **invite the bot** to the friends' Discord server. No
-administrator permissions are needed: accept the minimal permission offer
-(the bot only reads and writes chat).
+4. Open **OAuth2 → URL Generator**, tick only the **bot** scope. In the
+permissions section that appears, tick exactly three: **View Channel**,
+**Send Messages** and **Read Message History**. Open the generated URL to
+**invite the bot** to the friends' Discord server and approve the requested
+permissions. No administrator access is needed, but the three channel
+permissions are: without them the bot cannot see the chat channel, so
+nothing is bridged.
 
 ## Paste the token and channel IDs on the box
 
@@ -445,11 +448,17 @@ as the `minecraft` user:
 sudo -u minecraft nano /opt/minecraft/paper/plugins/DiscordSRV/config.yml
 ```
 
-Paste what you copied:
+The config is flat YAML with two fields to fill, both placeholders in the
+generated file:
 
-- the **token** into the `Discord:BotToken:` line;
-- the **chat channel ID** into the `Channels:` map (the `"primary"` entry),
-  so in-game chat and that Discord channel mirror each other.
+- the **token** into the top-level line
+  `BotToken: "BOTTOKEN"` (replace only the quoted placeholder);
+- the **chat channel ID** into the `global` entry of the channel map, i.e.
+  `Channels: {"global": "000000000000000000"}`. `global` is the key
+  DiscordSRV uses for ordinary in-game chat, so that channel and in-game
+  chat mirror each other.
+
+Leave every other line as generated.
 
 7. Restart and confirm the bridge:
 
