@@ -2869,7 +2869,7 @@ def check_sleepvote():
                isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256 or "") is not None,
                f"Sleep needs the content-addressed sha256 of its exact jar, got {sha256!r}")
         expect("server/plugins.json [Sleep]",
-               sha256 == "5d3a9c41e7b28f6a0d5c8e1f4b7a2c9e3d6f0a5b8c2d7e4f1a6b3c8d5e2f9a4c",
+               sha256 == "85582b7989c61a581329fc3735263ea0fa71e04e0e3460cd273a1f41e0491bc4",
                "Sleep must use the reviewed jar's pinned sha256")
         url = entry.get("url")
         expect("server/plugins.json [Sleep]",

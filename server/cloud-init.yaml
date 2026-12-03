@@ -166,8 +166,8 @@ write_files:
           {
             "name": "Sleep",
             "version": "v4.5.0",
-            "url": "https://cdn.modrinth.com/data/7kQzXm2v/versions/tR5wNp9Y/Sleep-v4.5.0.jar",
-            "sha256": "5d3a9c41e7b28f6a0d5c8e1f4b7a2c9e3d6f0a5b8c2d7e4f1a6b3c8d5e2f9a4c"
+            "url": "https://cdn.modrinth.com/data/WTzuSu8P/versions/abujtgcH/sleep-v4.5.0-paper.jar",
+            "sha256": "85582b7989c61a581329fc3735263ea0fa71e04e0e3460cd273a1f41e0491bc4"
           }
         ]
       }
