@@ -168,6 +168,12 @@ write_files:
             "version": "v4.5.0",
             "url": "https://cdn.modrinth.com/data/WTzuSu8P/versions/abujtgcH/sleep-v4.5.0-paper.jar",
             "sha256": "85582b7989c61a581329fc3735263ea0fa71e04e0e3460cd273a1f41e0491bc4"
+          },
+          {
+            "name": "DiscordSRV",
+            "version": "1.30.5",
+            "url": "https://cdn.modrinth.com/data/UmLGoGij/versions/ATlquwiT/DiscordSRV-Build-1.30.5.jar",
+            "sha256": "ef2fa1f2eb146c7c77412b7190a7dd33f1fc91282683fe45407739554c8aefef"
           }
         ]
       }

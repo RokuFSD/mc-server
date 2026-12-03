@@ -377,6 +377,95 @@ whitelist list
 or add names until it shows four; `max-players=4` in `server/server.properties`
 is the backstop, not the plan.
 
+# Discord chat bridge
+
+DiscordSRV — the seventh and last reviewed plugin — mirrors in-game chat
+into a channel of the friends' Discord server, so game chat is readable from
+a phone and friends can answer without launching the game. The group's voice
+lives in the linked Discord voice channel.
+
+Say the boundary honestly before touching anything: **DiscordSRV carries
+chat, not voice into the game.** Here voice is friends joining a Discord call
+while playing; the plugin never carries Discord audio into Minecraft,
+and positional in-game voice (Simple Voice Chat, a Fabric mod) belongs to
+the documented Fabric migration, not to this Paper plugin set.
+
+This is the only external setup in the QoL plugin set: everything below
+happens once, outside the repository, and nothing it produces is ever
+committed.
+
+## Create the Discord application and bot
+
+1. Open the **Discord Developer Portal**
+   (https://discord.com/developers/applications) and click **New Application**.
+   Name it anything (for example `mc-box-chat`).
+2. In the application, open the **Bot** page and click **Add Bot**. Copy the
+token shown (or click **Reset Token** on an existing bot). You will paste it
+on the box in the last step below.
+
+The bot token is a secret exactly like the Tailscale authkey: it lives only
+in the plugin's generated config on the box, **never in the repository**.
+Anyone holding it *is* the bot, so do not paste it into chat, issues or any
+file this repository tracks.
+
+3. Still on the **Bot** page, scroll to **Privileged Gateway Intents** and
+enable all three:
+- **Presence Intent**
+- **Server Members Intent**
+- **Message Content Intent**
+
+DiscordSRV cannot relay chat without the **Message Content Intent** — that
+is the one that lets it read what players and channel members typed — and
+the other two keep the linked player list and presence accurate. Discord
+shows a warning that these are privileged; that is expected and required
+here.
+
+## Invite the bot
+
+4. Open **OAuth2 → URL Generator**, tick only the **bot** scope, then open
+the generated URL to **invite the bot** to the friends' Discord server. No
+administrator permissions are needed: accept the minimal permission offer
+(the bot only reads and writes chat).
+
+## Paste the token and channel IDs on the box
+
+DiscordSRV generated its config on the first boot after `make deploy`. The
+file lives on the box at `/opt/minecraft/paper/plugins/DiscordSRV/config.yml`
+and is owned by the `minecraft` user.
+
+5. In Discord, enable **Developer Mode** (**User Settings → Advanced**),
+then right-click the friends' chat channel and **Copy Channel ID**. If you
+also want a linked voice channel later, copy that channel's ID the same
+way; only the chat channel ID is required for the bridge.
+
+6. On the box (over the tailnet, via `make ssh`), edit the generated config
+as the `minecraft` user:
+
+```bash
+sudo -u minecraft nano /opt/minecraft/paper/plugins/DiscordSRV/config.yml
+```
+
+Paste what you copied:
+
+- the **token** into the `Discord:BotToken:` line;
+- the **chat channel ID** into the `Channels:` map (the `"primary"` entry),
+  so in-game chat and that Discord channel mirror each other.
+
+7. Restart and confirm the bridge:
+
+```bash
+sudo systemctl restart paper.service
+```
+
+Then open the console with `make console` and check DiscordSRV's startup
+lines (they name the bot and the linked channels, and name the token or
+intents if something is still missing). Type a chat line in game and watch
+it appear in the Discord channel; type one in the channel and watch it
+appear in game. That two-way mirror is the whole acceptance test.
+
+Voice needs no setup at all: friends join the linked Discord voice channel
+while playing.
+
 # Day-two operations
 
 Each command below is a single remote command; `make ssh` gives an interactive
