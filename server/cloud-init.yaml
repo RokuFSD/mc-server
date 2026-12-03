@@ -103,7 +103,7 @@ write_files:
       view-distance=16
       simulation-distance=8
       level-name=hearth
-      difficulty=normal
+      difficulty=hard
       online-mode=true
       enable-rcon=false
       level-seed=
