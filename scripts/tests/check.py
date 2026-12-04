@@ -1296,10 +1296,9 @@ def check_gameconfig_plugins():
     # spark is deliberately absent: Paper bundles the profiler, so pinning a
     # second copy would load none of it ("will not be loaded as this server
     # bundles the spark profiler"). LuckTAB is the fifth reviewed plugin
-    # (pinned by the lucktab group), Sleep the sixth (sleepvote group) and
-    # DiscordSRV the seventh (discord group); each decision is pinned in all
-    # three places by its own group.
-    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep", "DiscordSRV"}
+    # (pinned by the lucktab group) and Sleep the sixth (sleepvote group);
+    # each decision is pinned in all three places by its own group.
+    required_names = {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"}
     seen = set()
     for entry in plugins:
         if not isinstance(entry, dict):
@@ -2786,13 +2785,12 @@ def check_lucktab():
 
     # The exact reviewed set: cumulative — the core four plus LuckTAB plus
     # every plugin a later issue has reviewed in (Sleep, pinned by the
-    # sleepvote group, is the sixth; DiscordSRV, pinned by the discord
-    # group, is the seventh).
+    # sleepvote group, is the sixth).
     names = {p.get("name") for p in plugins if isinstance(p, dict)}
     expect("server/plugins.json",
-           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep", "DiscordSRV"},
-           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep "
-           f"plus DiscordSRV, got {sorted(n for n in names if n)}")
+           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"},
+           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep, "
+           f"got {sorted(n for n in names if n)}")
 
     # The bootstrap downloader must hash-check the same reviewed set on the
     # box: the cloud-init copy of plugins.json is byte-identical or nothing.
@@ -2900,13 +2898,12 @@ def check_sleepvote():
                isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
                f"Sleep must pin an https .jar URL, got {url!r}")
 
-    # The exact reviewed set: the core four plus LuckTAB plus Sleep plus
-    # DiscordSRV (the seventh, pinned by the discord group), nothing else.
+    # The exact reviewed set: the core four plus LuckTAB plus Sleep, nothing else.
     names = {p.get("name") for p in plugins if isinstance(p, dict)}
     expect("server/plugins.json",
-           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep", "DiscordSRV"},
-           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep "
-           f"plus DiscordSRV, got {sorted(n for n in names if n)}")
+           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep"},
+           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep, "
+           f"got {sorted(n for n in names if n)}")
 
     # The bootstrap downloader must hash-check the same reviewed set on the
     # box: the cloud-init copy of plugins.json is byte-identical or nothing.
@@ -2945,137 +2942,6 @@ def check_sleepvote():
                    f"the Plugins row must state Sleep's reason: the maintained "
                    f"multi-player sleep plugin for Paper 26.1.2, with the night "
                    f"advancing once the sleeping threshold is met (missing {needle!r})")
-
-
-@group("discord")
-def check_discord():
-    """Pin DiscordSRV as the seventh reviewed plugin: chat on phones.
-
-    DiscordSRV bridges in-game chat to a channel of the friends' Discord
-    server, so game chat is readable from a phone, and the group's voice
-    lives in the linked Discord voice channel - which DiscordSRV does not
-    carry into the game. The decision is recorded in three places
-    (plugins.json, the byte-identical cloud-init copy, the README row) plus
-    the runbook's operator walkthrough for the only external setup in the
-    QoL set, and pinned here so the reviewed set cannot silently drift
-    back to six.
-    """
-    plugins_path = Path("server/plugins.json")
-    expect("server/plugins.json", plugins_path.exists(), "plugins.json must exist")
-    if not plugins_path.exists():
-        return
-
-    try:
-        doc = json.loads(plugins_path.read_text())
-    except json.JSONDecodeError as exc:
-        expect("server/plugins.json", False, f"must be valid JSON: {exc}")
-        return
-
-    plugins = doc.get("plugins", []) if isinstance(doc, dict) else []
-    entry = next(
-        (p for p in plugins if isinstance(p, dict) and p.get("name") == "DiscordSRV"),
-        None,
-    )
-    expect("server/plugins.json", entry is not None,
-           "must pin DiscordSRV: it bridges in-game chat to the friends' "
-           "Discord server so game chat is reachable from phones")
-    if entry is not None:
-        expect("server/plugins.json [DiscordSRV]",
-               entry.get("version") == "1.30.5",
-               f"DiscordSRV must be pinned at 1.30.5, got {entry.get('version')!r}")
-        sha256 = entry.get("sha256")
-        expect("server/plugins.json [DiscordSRV]",
-               isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256 or "") is not None,
-               f"DiscordSRV needs the content-addressed sha256 of its exact jar, got {sha256!r}")
-        expect("server/plugins.json [DiscordSRV]",
-               sha256 == "ef2fa1f2eb146c7c77412b7190a7dd33f1fc91282683fe45407739554c8aefef",
-               "DiscordSRV must use the reviewed jar's pinned sha256")
-        url = entry.get("url")
-        expect("server/plugins.json [DiscordSRV]",
-               isinstance(url, str) and url.startswith("https://") and url.endswith(".jar"),
-               f"DiscordSRV must pin an https .jar URL, got {url!r}")
-
-    # The exact reviewed set: the core four plus LuckTAB plus Sleep plus
-    # DiscordSRV, nothing else.
-    names = {p.get("name") for p in plugins if isinstance(p, dict)}
-    expect("server/plugins.json",
-           names == {"CoreProtect", "LuckPerms", "EssentialsX", "Chunky", "LuckTAB", "Sleep", "DiscordSRV"},
-           f"the reviewed plugin set must be the core four plus LuckTAB plus Sleep "
-           f"plus DiscordSRV, got {sorted(n for n in names if n)}")
-
-    # The bootstrap downloader must hash-check the same reviewed set on the
-    # box: the cloud-init copy of plugins.json is byte-identical or nothing.
-    cloud_init_path = Path("server/cloud-init.yaml")
-    expect("server/cloud-init.yaml", cloud_init_path.exists(),
-           "cloud-init document must exist")
-    if cloud_init_path.exists():
-        try:
-            cloud_doc = yaml.safe_load(cloud_init_path.read_text())
-        except yaml.YAMLError as exc:
-            expect("server/cloud-init.yaml", False, f"must be valid YAML: {exc}")
-            cloud_doc = None
-        installed = {
-            Path(str(e.get("path"))).name: e.get("content")
-            for e in (cloud_doc.get("write_files", []) if isinstance(cloud_doc, dict) else [])
-            if isinstance(e, dict)
-        }
-        expect("server/cloud-init.yaml",
-               installed.get("plugins.json") == plugins_path.read_text(),
-               "the plugins.json copy inside cloud-init must be byte-identical "
-               "to server/plugins.json: the box must download the reviewed set")
-
-    # The human-readable decision row names DiscordSRV and its reason.
-    readme_path = Path("README.md")
-    expect("README.md", readme_path.exists(), "README.md must exist")
-    if readme_path.exists():
-        row = next(
-            (line for line in readme_path.read_text().splitlines()
-             if line.strip().startswith("| Plugins")),
-            "",
-        )
-        expect("README.md [Plugins row]", "DiscordSRV" in row,
-               "the plugin-decision row must name DiscordSRV")
-        for needle in ("bridges in-game chat", "26.1.2", "Fabric"):
-            expect("README.md [Plugins row]", needle in row,
-                   f"the Plugins row must state DiscordSRV's reason: it bridges "
-                   f"in-game chat to the friends' Discord server, verified for "
-                   f"Paper 26.1.2, with positional in-game voice deferred to the "
-                   f"Fabric migration (missing {needle!r})")
-
-    # The runbook walkthrough for the only external setup in the QoL set.
-    runbook_path = Path("docs/RUNBOOK.md")
-    expect("docs/RUNBOOK.md", runbook_path.exists(), "docs/RUNBOOK.md must exist")
-    if runbook_path.exists():
-        section = runbook_section(runbook_path.read_text(), "# Discord chat bridge")
-        expect("docs/RUNBOOK.md [DiscordSRV]", section != "",
-               "must contain a top-level '# Discord chat bridge' section")
-        checks = [
-            ("DiscordSRV", "must name the DiscordSRV plugin"),
-            ("Discord Developer Portal", "must name the Discord Developer Portal"),
-            ("New Application", "must walk through creating the Discord application"),
-            ("Bot", "must walk through creating the bot"),
-            ("Message Content Intent", "must tell the operator to enable the Message Content intent"),
-            ("Server Members Intent", "must tell the operator to enable the Server Members intent"),
-            ("Presence Intent", "must tell the operator to enable the Presence intent"),
-            ("invite the bot", "must tell the operator to invite the bot to the friends' server"),
-            ("View Channel", "must tell the operator to grant the View Channel permission"),
-            ("Send Messages", "must tell the operator to grant the Send Messages permission"),
-            ("Read Message History", "must tell the operator to grant the Read Message History permission"),
-            ("config.yml", "must name the plugin's generated config on the box"),
-            ('BotToken: "BOTTOKEN"', "must name the generated config's top-level BotToken field"),
-            ('Channels: {"global":',
-             "must put the chat channel ID in the generated config's default "
-             "'global' channel entry"),
-            ("token", "must tell the operator to paste the bot token on the box"),
-            ("channel ID", "must tell the operator to paste the chat channel ID on the box"),
-            ("Tailscale authkey", "must treat the bot token like the Tailscale authkey"),
-            ("never in the repository", "must state the token never enters the repository"),
-            ("voice is friends joining a Discord call", "must state the voice boundary honestly"),
-            ("positional in-game voice", "must defer positional in-game voice explicitly"),
-            ("Fabric", "must name the Fabric migration as the home of positional voice"),
-        ]
-        for needle, message in checks:
-            expect("docs/RUNBOOK.md [DiscordSRV]", needle in section, message)
 
 
 def main(argv=None):
